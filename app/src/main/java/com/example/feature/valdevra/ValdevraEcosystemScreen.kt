@@ -1,0 +1,632 @@
+package com.example.feature.valdevra
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Build
+import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.ContentCopy
+import androidx.compose.material.icons.rounded.Delete
+import androidx.compose.material.icons.rounded.Extension
+import androidx.compose.material.icons.rounded.HealthAndSafety
+import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.RocketLaunch
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.ScrollableTabRow
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Tab
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.core.database.UsageMetricEntity
+import com.example.ui.theme.AmberWarning
+import com.example.ui.theme.ElectricCyan
+import com.example.ui.theme.EmeraldSuccess
+import com.example.ui.theme.IndigoSpark
+import com.example.ui.theme.RoseError
+import com.valdevra.sdk.Valdevra
+import com.valdevra.sdk.ValdevraSdkDocs
+import com.valdevra.sdk.core.ValdevraResult
+import com.valdevra.sdk.core.ValdevraSdkInfo
+import com.valdevra.sdk.memory.MemoryScope
+import com.valdevra.sdk.routing.ValdevraModelRouter
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.launch
+
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+@Composable
+fun ValdevraEcosystemScreen(
+    valdevra: Valdevra,
+    activeProjectId: String?,
+    usageMetricsFlow: Flow<List<UsageMetricEntity>>,
+    remoteBuildUrlFlow: Flow<String> = kotlinx.coroutines.flow.emptyFlow(),
+    onOpenScaffoldedProject: (String) -> Unit,
+    onBack: () -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val snackbarHostState = remember { SnackbarHostState() }
+    val clipboard = LocalClipboardManager.current
+
+    LaunchedEffect(Unit) { valdevra.ensureHydrated() }
+    BackHandler(onBack = onBack)
+
+    var selectedTab by remember { mutableIntStateOf(0) }
+    val plugins by valdevra.pluginRegistry.plugins.collectAsStateWithLifecycle()
+    val tools by valdevra.toolRegistry.tools.collectAsStateWithLifecycle()
+    val memoryEntries by valdevra.memoryStore.entries.collectAsStateWithLifecycle(initialValue = emptyList())
+    val traces by valdevra.observability.events.collectAsStateWithLifecycle()
+    val usageMetrics by usageMetricsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
+    val remoteBuildUrl by remoteBuildUrlFlow.collectAsStateWithLifecycle(initialValue = "")
+    val liveRemoteBuildStatus = remember(remoteBuildUrl, valdevra.remoteBuildAdapter) {
+        val trimmed = remoteBuildUrl.trim()
+        when {
+            trimmed.startsWith("https://", ignoreCase = true) ->
+                "${com.valdevra.sdk.build.BuildOrigin.REMOTE_CI.displayName} (configured)"
+            trimmed.isNotEmpty() ->
+                "Invalid endpoint (HTTPS required)"
+            else ->
+                "${valdevra.remoteBuildAdapter.origin.displayName} (${if (valdevra.remoteBuildAdapter.isConfigured) "configured" else "not configured"})"
+        }
+    }
+    val buildEnv = remember { valdevra.detectBuildEnvironment() }
+    val templates = remember { valdevra.listTemplates() }
+
+    Scaffold(
+        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        snackbarHost = { SnackbarHost(snackbarHostState) },
+        topBar = {
+            TopAppBar(
+                title = {
+                    Column {
+                        Text(ValdevraSdkInfo.SDK_NAME, style = MaterialTheme.typography.titleMedium)
+                        Text(
+                            "v${ValdevraSdkInfo.SDK_VERSION} · Plugins, Memory, Telemetry & Templates",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ElectricCyan
+                        )
+                    }
+                },
+                navigationIcon = {
+                    IconButton(onClick = onBack, modifier = Modifier.testTag("ecosystem_back_button")) {
+                        Icon(Icons.AutoMirrored.Rounded.ArrowBack, contentDescription = "Back")
+                    }
+                }
+            )
+        }
+    ) { padding ->
+        Column(modifier = Modifier.fillMaxSize().padding(padding)) {
+            ScrollableTabRow(selectedTabIndex = selectedTab, edgePadding = 8.dp) {
+                Tab(selected = selectedTab == 0, onClick = { selectedTab = 0 }, text = { Text("Plugins") }, modifier = Modifier.testTag("eco_tab_plugins"))
+                Tab(selected = selectedTab == 1, onClick = { selectedTab = 1 }, text = { Text("Memory") }, modifier = Modifier.testTag("eco_tab_memory"))
+                Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("Metrics") }, modifier = Modifier.testTag("eco_tab_metrics"))
+                Tab(selected = selectedTab == 3, onClick = { selectedTab = 3 }, text = { Text("Templates") }, modifier = Modifier.testTag("eco_tab_templates"))
+                Tab(selected = selectedTab == 4, onClick = { selectedTab = 4 }, text = { Text("Security") }, modifier = Modifier.testTag("eco_tab_security"))
+            }
+
+            when (selectedTab) {
+                0 -> PluginsTab(
+                    plugins = plugins,
+                    tools = tools,
+                    onToggle = { id, enabled ->
+                        scope.launch {
+                            snackbarHostState.showSnackbar(valdevra.pluginRegistry.setEnabled(id, enabled))
+                        }
+                    },
+                    onDiagnostics = { id ->
+                        snackbarHostState.let { host ->
+                            scope.launch { host.showSnackbar(valdevra.pluginRegistry.runDiagnostics(id)) }
+                        }
+                    }
+                )
+                1 -> MemoryTab(
+                    entries = memoryEntries,
+                    activeProjectId = activeProjectId,
+                    onAdd = { memScope, key, content ->
+                        scope.launch {
+                            when (val res = valdevra.memoryStore.remember(memScope, activeProjectId ?: "global", key, content, "user")) {
+                                is ValdevraResult.Success -> snackbarHostState.showSnackbar("Saved memory '${res.value.key}'")
+                                is ValdevraResult.Failure -> snackbarHostState.showSnackbar(res.message)
+                            }
+                        }
+                    },
+                    onDelete = { id -> scope.launch { valdevra.memoryStore.forget(id) } },
+                    onPrune = {
+                        scope.launch {
+                            val removed = valdevra.memoryStore.pruneExpired()
+                            snackbarHostState.showSnackbar("Pruned $removed expired memory entry(s)")
+                        }
+                    }
+                )
+                2 -> ObservabilityTab(
+                    traces = traces,
+                    usageMetrics = usageMetrics,
+                    buildEnv = buildEnv,
+                    remoteBuildStatus = liveRemoteBuildStatus,
+                    onExportReport = {
+                        clipboard.setText(AnnotatedString(valdevra.observability.exportMarkdownReport()))
+                        scope.launch { snackbarHostState.showSnackbar("Diagnostics Markdown copied to clipboard") }
+                    },
+                    onClearTraces = { valdevra.observability.clear() }
+                )
+                3 -> TemplatesAndSdkTab(
+                    templates = templates,
+                    onScaffold = { tplId ->
+                        scope.launch {
+                            when (val res = valdevra.scaffoldTemplate(tplId)) {
+                                is ValdevraResult.Success -> {
+                                    snackbarHostState.showSnackbar("Scaffolded ${res.value.name}")
+                                    onOpenScaffoldedProject(res.value.id)
+                                }
+                                is ValdevraResult.Failure -> snackbarHostState.showSnackbar(res.message)
+                            }
+                        }
+                    },
+                    onCopy = { label, text ->
+                        clipboard.setText(AnnotatedString(text))
+                        scope.launch { snackbarHostState.showSnackbar("Copied $label") }
+                    }
+                )
+                4 -> ValdevraSecurityTab(
+                    valdevra = valdevra,
+                    activeProjectId = activeProjectId,
+                    onMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun PluginsTab(
+    plugins: List<com.valdevra.sdk.plugins.ValdevraPluginRecord>,
+    tools: List<com.valdevra.sdk.plugins.ValdevraToolDefinition>,
+    onToggle: (String, Boolean) -> Unit,
+    onDiagnostics: (String) -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Text("First-Party Plugins (${plugins.size})", style = MaterialTheme.typography.titleSmall, color = ElectricCyan)
+        }
+        items(plugins, key = { it.metadata.id }) { rec ->
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = BorderStroke(1.dp, if (rec.enabled) EmeraldSuccess.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Rounded.Extension, contentDescription = null, tint = IndigoSpark)
+                            Spacer(Modifier.width(8.dp))
+                            Column {
+                                Text(rec.metadata.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                                Text(
+                                    "${rec.metadata.category.label} · v${rec.metadata.version} · ${rec.status}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (rec.enabled) EmeraldSuccess else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                        }
+                        Switch(checked = rec.enabled, onCheckedChange = { onToggle(rec.metadata.id, it) })
+                    }
+                    Text(rec.metadata.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (rec.metadata.dependsOnPluginIds.isNotEmpty()) {
+                        Text("Requires: ${rec.metadata.dependsOnPluginIds.joinToString()}", style = MaterialTheme.typography.labelSmall, color = AmberWarning)
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(rec.lastDiagnostic, style = MaterialTheme.typography.labelSmall, color = ElectricCyan, modifier = Modifier.weight(1f))
+                        OutlinedButton(onClick = { onDiagnostics(rec.metadata.id) }) {
+                            Icon(Icons.Rounded.HealthAndSafety, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Check")
+                        }
+                    }
+                }
+            }
+        }
+        item {
+            Spacer(Modifier.height(6.dp))
+            Text("Registered Workspace Tools (${tools.size})", style = MaterialTheme.typography.titleSmall, color = ElectricCyan)
+        }
+        items(tools, key = { it.name }) { tool ->
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = MaterialTheme.shapes.small,
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Row(modifier = Modifier.padding(12.dp), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(tool.name, style = MaterialTheme.typography.labelLarge.copy(fontFamily = FontFamily.Monospace))
+                        Text(tool.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Text(tool.requiredPermission.name, style = MaterialTheme.typography.labelSmall, color = AmberWarning)
+                }
+            }
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun MemoryTab(
+    entries: List<com.valdevra.sdk.memory.ValdevraMemoryEntry>,
+    activeProjectId: String?,
+    onAdd: (MemoryScope, String, String) -> Unit,
+    onDelete: (String) -> Unit,
+    onPrune: () -> Unit
+) {
+    var selectedScope by remember { mutableStateOf(MemoryScope.PROJECT) }
+    var keyInput by remember { mutableStateOf("") }
+    var contentInput by remember { mutableStateOf("") }
+    var search by remember { mutableStateOf("") }
+
+    val filtered = remember(entries, search) {
+        val q = search.trim().lowercase()
+        if (q.isBlank()) entries else entries.filter { q in it.key.lowercase() || q in it.content.lowercase() }
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Text(
+                        "Add Scoped Memory (Secrets Blocked Automatically)",
+                        style = MaterialTheme.typography.titleSmall,
+                        color = ElectricCyan
+                    )
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        MemoryScope.entries.take(5).forEach { s ->
+                            FilterChip(selected = selectedScope == s, onClick = { selectedScope = s }, label = { Text(s.label) })
+                        }
+                    }
+                    OutlinedTextField(
+                        value = keyInput,
+                        onValueChange = { keyInput = it },
+                        label = { Text("Memory Key") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth().testTag("memory_key_input")
+                    )
+                    OutlinedTextField(
+                        value = contentInput,
+                        onValueChange = { contentInput = it },
+                        label = { Text("Content (owner: ${activeProjectId ?: "global"})") },
+                        modifier = Modifier.fillMaxWidth().testTag("memory_content_input")
+                    )
+                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Button(
+                            onClick = {
+                                onAdd(selectedScope, keyInput, contentInput)
+                                keyInput = ""
+                                contentInput = ""
+                            },
+                            modifier = Modifier.weight(1f).testTag("memory_save_button")
+                        ) { Text("Save Memory") }
+                        OutlinedButton(onClick = onPrune) { Text("Prune") }
+                    }
+                }
+            }
+        }
+        item {
+            OutlinedTextField(
+                value = search,
+                onValueChange = { search = it },
+                label = { Text("Search saved memory") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth()
+            )
+        }
+        items(filtered, key = { it.id }) { e ->
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth().padding(12.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.Top
+                ) {
+                    Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(Icons.Rounded.Memory, contentDescription = null, tint = IndigoSpark, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text(e.key, style = MaterialTheme.typography.titleSmall)
+                        }
+                        Text("${e.scope.label} · ${e.ownerId} · via ${e.provenance}", style = MaterialTheme.typography.labelSmall, color = ElectricCyan)
+                        Text(e.content, style = MaterialTheme.typography.bodySmall)
+                    }
+                    IconButton(onClick = { onDelete(e.id) }) {
+                        Icon(Icons.Rounded.Delete, contentDescription = "Delete memory ${e.key}", tint = RoseError)
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ObservabilityTab(
+    traces: List<com.valdevra.sdk.observability.ValdevraTraceEvent>,
+    usageMetrics: List<UsageMetricEntity>,
+    buildEnv: com.valdevra.sdk.templates.BuildEnvironmentCapabilities,
+    remoteBuildStatus: String,
+    onExportReport: () -> Unit,
+    onClearTraces: () -> Unit
+) {
+    val totalPrompt = usageMetrics.sumOf { it.promptTokens.toLong() }
+    val totalCompletion = usageMetrics.sumOf { it.completionTokens.toLong() }
+    val estCost = usageMetrics.sumOf {
+        ValdevraModelRouter.estimateCostUsd(it.modelName, it.promptTokens.toLong(), it.completionTokens.toLong()) ?: 0.0
+    }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Build, contentDescription = null, tint = AmberWarning)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Build Environment & Toolchain", style = MaterialTheme.typography.titleSmall)
+                    }
+                    Text("Device: ${buildEnv.deviceModel} (API ${buildEnv.androidApiLevel})", style = MaterialTheme.typography.bodySmall)
+                    Text("RAM: ${buildEnv.availableRamMb} MB free / ${buildEnv.totalRamMb} MB · ${buildEnv.cpuCores} cores · Thermal: ${buildEnv.thermalStatus}", style = MaterialTheme.typography.bodySmall)
+                    Text("JDK: ${buildEnv.localJdkAvailable} · Android SDK: ${buildEnv.localAndroidSdkAvailable} · Gradle: ${buildEnv.localGradleAvailable}", style = MaterialTheme.typography.labelSmall, color = ElectricCyan)
+                    Text("Mode: ${buildEnv.recommendedBuildMode}", style = MaterialTheme.typography.labelMedium, color = EmeraldSuccess)
+                    Text("Remote CI: $remoteBuildStatus", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(buildEnv.honestyNote, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                    Text("Token & Cost Ledger (Recorded Usage)", style = MaterialTheme.typography.titleSmall, color = ElectricCyan)
+                    Text("Requests logged: ${usageMetrics.size} · Prompt: $totalPrompt · Completion: $totalCompletion", style = MaterialTheme.typography.bodySmall)
+                    Text(
+                        "Estimated Cost (Reference Table — Estimate Only): $${"%.4f".format(estCost)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = AmberWarning
+                    )
+                }
+            }
+        }
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = onExportReport, modifier = Modifier.weight(1f).testTag("eco_export_report_button")) {
+                    Text("Export Diagnostics MD")
+                }
+                OutlinedButton(onClick = onClearTraces) { Text("Clear Traces") }
+            }
+        }
+        item {
+            Text("Structured Trace Timeline (${traces.size})", style = MaterialTheme.typography.titleSmall)
+        }
+        items(traces.take(40), key = { it.id }) { evt ->
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = MaterialTheme.shapes.small,
+                border = BorderStroke(1.dp, if (evt.success) MaterialTheme.colorScheme.outlineVariant else RoseError)
+            ) {
+                Column(modifier = Modifier.fillMaxWidth().padding(10.dp)) {
+                    Text(
+                        "[${evt.kind.name}] ${evt.title} · ${evt.latencyMs}ms",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (evt.success) EmeraldSuccess else RoseError
+                    )
+                    Text(evt.detail, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TemplatesAndSdkTab(
+    templates: List<com.valdevra.sdk.templates.NativeAndroidTemplate>,
+    onScaffold: (String) -> Unit,
+    onCopy: (String, String) -> Unit
+) {
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        item {
+            Text("Native Android Templates (${templates.size})", style = MaterialTheme.typography.titleSmall, color = ElectricCyan)
+        }
+        items(templates, key = { it.id }) { tpl ->
+            Card(
+                modifier = Modifier.fillMaxWidth(),
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(tpl.name, style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.SemiBold)
+                            Text("${tpl.category} · ${tpl.architectureLabel} · ${tpl.files.size} files", style = MaterialTheme.typography.labelSmall, color = IndigoSpark)
+                        }
+                        Button(
+                            onClick = { onScaffold(tpl.id) },
+                            modifier = Modifier.testTag("scaffold_${tpl.id}")
+                        ) {
+                            Icon(Icons.Rounded.RocketLaunch, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(4.dp))
+                            Text("Create")
+                        }
+                    }
+                    Text(tpl.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+        }
+        item {
+            Spacer(Modifier.height(6.dp))
+            BlueprintAnalyzerCard()
+        }
+        item {
+            Spacer(Modifier.height(6.dp))
+            Text("Third-Party Developer SDK Integration", style = MaterialTheme.typography.titleSmall, color = ElectricCyan)
+        }
+        item {
+            SdkSnippetCard(
+                title = "Gradle BOM Setup (${ValdevraSdkInfo.BOM_ARTIFACT})",
+                snippet = ValdevraSdkDocs.gradleBomSnippet,
+                onCopy = { onCopy("Gradle BOM snippet", ValdevraSdkDocs.gradleBomSnippet) }
+            )
+        }
+        item {
+            SdkSnippetCard(
+                title = "Public Kotlin API Quickstart",
+                snippet = ValdevraSdkDocs.kotlinInitSnippet,
+                onCopy = { onCopy("Kotlin quickstart snippet", ValdevraSdkDocs.kotlinInitSnippet) }
+            )
+        }
+    }
+}
+
+@Composable
+private fun BlueprintAnalyzerCard() {
+    var idea by remember { mutableStateOf("") }
+    var analysis by remember { mutableStateOf<com.valdevra.sdk.planner.RequirementAnalysis?>(null) }
+
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Requirement & Architecture Analyzer", style = MaterialTheme.typography.titleSmall, color = ElectricCyan)
+            OutlinedTextField(
+                value = idea,
+                onValueChange = { idea = it },
+                label = { Text("Describe your Android app idea") },
+                modifier = Modifier.fillMaxWidth().testTag("blueprint_idea_input")
+            )
+            OutlinedButton(
+                onClick = { analysis = com.valdevra.sdk.planner.ValdevraRequirementAnalyzer.analyze(idea) },
+                enabled = idea.isNotBlank(),
+                modifier = Modifier.fillMaxWidth().testTag("blueprint_analyze_button")
+            ) {
+                Text("Analyze Architecture & Gaps")
+            }
+            analysis?.let { a ->
+                Text("Tier: ${a.architectureTier.label}", style = MaterialTheme.typography.labelMedium, color = EmeraldSuccess)
+                Text("Screens: ${a.screens.joinToString()}", style = MaterialTheme.typography.bodySmall)
+                Text("Models: ${a.dataModels.joinToString()}", style = MaterialTheme.typography.bodySmall)
+                Text("Permissions: ${a.permissions.joinToString()}", style = MaterialTheme.typography.bodySmall, color = AmberWarning)
+                if (a.clarifyingQuestions.isNotEmpty()) {
+                    Text(
+                        "Questions to clarify:\n" + a.clarifyingQuestions.joinToString("\n") { "• $it" },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = ElectricCyan
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun SdkSnippetCard(title: String, snippet: String, onCopy: () -> Unit) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, verticalAlignment = Alignment.CenterVertically) {
+                Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                    Icon(Icons.Rounded.Code, contentDescription = null, tint = ElectricCyan, modifier = Modifier.size(18.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text(title, style = MaterialTheme.typography.labelLarge)
+                }
+                IconButton(onClick = onCopy) {
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = "Copy $title")
+                }
+            }
+            Text(
+                snippet,
+                style = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+        }
+    }
+}

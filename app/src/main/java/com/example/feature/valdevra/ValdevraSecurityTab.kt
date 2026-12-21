@@ -1,0 +1,250 @@
+package com.example.feature.valdevra
+
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.Security
+import androidx.compose.material.icons.rounded.Shield
+import androidx.compose.material.icons.rounded.Warning
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.unit.dp
+import com.example.ui.theme.AmberWarning
+import com.example.ui.theme.ElectricCyan
+import com.example.ui.theme.EmeraldSuccess
+import com.example.ui.theme.RoseError
+import com.valdevra.sdk.Valdevra
+import com.valdevra.sdk.diagnostics.ParsedDiagnostic
+import com.valdevra.sdk.diagnostics.ValdevraErrorAnalyzer
+import com.valdevra.sdk.security.PromptInjectionCheckResult
+import com.valdevra.sdk.security.SecurityAuditReport
+import com.valdevra.sdk.security.SecuritySeverity
+import com.valdevra.sdk.security.ValdevraSecurityAuditor
+import kotlinx.coroutines.launch
+
+@Composable
+internal fun ValdevraSecurityTab(
+    valdevra: Valdevra,
+    activeProjectId: String?,
+    onMessage: (String) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    var scanning by remember { mutableStateOf(false) }
+    var auditReport by remember { mutableStateOf<SecurityAuditReport?>(null) }
+
+    var injectionInput by remember { mutableStateOf("") }
+    var injectionResult by remember { mutableStateOf<PromptInjectionCheckResult?>(null) }
+
+    var errorLogInput by remember { mutableStateOf("") }
+    var parsedDiagnostics by remember { mutableStateOf<List<ParsedDiagnostic>>(emptyList()) }
+
+    LazyColumn(
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(16.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        // 1. Workspace Security Audit
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Security, contentDescription = null, tint = EmeraldSuccess)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Workspace Security Audit", style = MaterialTheme.typography.titleSmall)
+                    }
+                    Text(
+                        if (activeProjectId != null) {
+                            "Scans project files for hardcoded secrets, dynamic code loading, cleartext HTTP, and broad storage permissions."
+                        } else {
+                            "Select or scaffold a project first to run a workspace security audit."
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    Button(
+                        onClick = {
+                            val pid = activeProjectId ?: return@Button
+                            scanning = true
+                            scope.launch {
+                                val rep = valdevra.auditProjectSecurity(pid)
+                                auditReport = rep
+                                scanning = false
+                                onMessage("Scanned ${rep.scannedFiles} file(s): ${rep.findings.size} finding(s)")
+                            }
+                        },
+                        enabled = activeProjectId != null && !scanning,
+                        modifier = Modifier.fillMaxWidth().testTag("security_run_audit_button")
+                    ) {
+                        if (scanning) {
+                            CircularProgressIndicator(modifier = Modifier.size(16.dp), strokeWidth = 2.dp)
+                            Spacer(Modifier.width(8.dp))
+                            Text("Scanning...")
+                        } else {
+                            Text("Run Security Audit")
+                        }
+                    }
+                    auditReport?.let { rep ->
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            Icon(
+                                if (rep.passed) Icons.Rounded.CheckCircle else Icons.Rounded.Warning,
+                                contentDescription = null,
+                                tint = if (rep.passed) EmeraldSuccess else RoseError,
+                                modifier = Modifier.size(18.dp)
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                "${rep.scannedFiles} files · ${rep.criticalCount} critical · ${rep.highCount} high · ${rep.findings.size} total",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (rep.passed) EmeraldSuccess else RoseError
+                            )
+                        }
+                    }
+                }
+            }
+        }
+        auditReport?.findings?.take(12)?.let { findings ->
+            items(findings, key = { it.id }) { finding ->
+                val accent = when (finding.severity) {
+                    SecuritySeverity.CRITICAL, SecuritySeverity.HIGH -> RoseError
+                    SecuritySeverity.MEDIUM -> AmberWarning
+                    else -> ElectricCyan
+                }
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                    shape = MaterialTheme.shapes.small,
+                    border = BorderStroke(1.dp, accent.copy(alpha = 0.6f))
+                ) {
+                    Column(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            "[${finding.severity.name}] ${finding.category}" + (finding.filePath?.let { " · $it:${finding.line ?: 0}" } ?: ""),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = accent
+                        )
+                        Text(finding.message, style = MaterialTheme.typography.bodySmall)
+                        Text("Fix: ${finding.remediation}", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                }
+            }
+        }
+
+        // 2. Prompt-Injection Guard
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.Shield, contentDescription = null, tint = ElectricCyan)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Prompt-Injection Defense Tester", style = MaterialTheme.typography.titleSmall)
+                    }
+                    OutlinedTextField(
+                        value = injectionInput,
+                        onValueChange = { injectionInput = it },
+                        label = { Text("Paste untrusted prompt or API text") },
+                        modifier = Modifier.fillMaxWidth().testTag("security_injection_input")
+                    )
+                    OutlinedButton(
+                        onClick = { injectionResult = ValdevraSecurityAuditor.checkPromptInjection(injectionInput) },
+                        modifier = Modifier.fillMaxWidth().testTag("security_check_injection_button")
+                    ) {
+                        Text("Inspect for Injection")
+                    }
+                    injectionResult?.let { res ->
+                        Text(
+                            if (res.isSuspicious) "Flagged (risk ${res.riskScore}/100): ${res.matchedRules.joinToString()}"
+                            else "No injection patterns detected (risk 0/100).",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = if (res.isSuspicious) RoseError else EmeraldSuccess
+                        )
+                    }
+                }
+            }
+        }
+
+        // 3. Kotlin Compiler & Stacktrace Analyzer
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.BugReport, contentDescription = null, tint = AmberWarning)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Compiler & Stacktrace Analyzer", style = MaterialTheme.typography.titleSmall)
+                    }
+                    OutlinedTextField(
+                        value = errorLogInput,
+                        onValueChange = { errorLogInput = it },
+                        label = { Text("Paste Kotlin compiler log or Android stack trace") },
+                        minLines = 3,
+                        textStyle = MaterialTheme.typography.bodySmall.copy(fontFamily = FontFamily.Monospace),
+                        modifier = Modifier.fillMaxWidth().testTag("security_error_log_input")
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            parsedDiagnostics = ValdevraErrorAnalyzer.analyze(errorLogInput)
+                            if (parsedDiagnostics.isEmpty()) onMessage("No structured errors matched.")
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("security_analyze_error_button")
+                    ) {
+                        Text("Analyze Root Cause")
+                    }
+                    parsedDiagnostics.forEach { d ->
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = MaterialTheme.shapes.small,
+                            border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.6f))
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                                Text(
+                                    "${d.category.label}" + (d.filePath?.let { " · $it:${d.line ?: 0}" } ?: ""),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = AmberWarning
+                                )
+                                Text(d.summary, style = MaterialTheme.typography.bodySmall)
+                                Text("Suggested fix: ${d.suggestedFix}", style = MaterialTheme.typography.labelSmall, color = ElectricCyan)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,8 @@
+{
+  "name": "AIBuilder Pro",
+  "description": "Native Android AI coding studio powered by the Valdevra SDK with agent builder, multi-agent orchestration, 24-node workflows, security auditing, code editor, terminal, API tester, Git control, and live preview.",
+  "requestFramePermissions": [],
+  "majorCapabilities": [
+    "MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"
+  ]
+}

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<full-backup-content>
+    <!-- Exclude device-bound Keystore vault data, settings, and local database secrets -->
+    <exclude domain="file" path="datastore/secure_vault_prefs.preferences_pb" />
+    <exclude domain="file" path="datastore/studio_settings.preferences_pb" />
+    <exclude domain="database" path="ai_app_builder_pro.db" />
+    <exclude domain="database" path="ai_app_builder_pro.db-wal" />
+    <exclude domain="database" path="ai_app_builder_pro.db-shm" />
+</full-backup-content>

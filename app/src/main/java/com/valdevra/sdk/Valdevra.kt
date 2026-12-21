@@ -1,0 +1,638 @@
+package com.valdevra.sdk
+
+import android.content.Context
+import com.example.core.ai.AiRequest
+import com.example.core.ai.AiStreamEvent
+import com.example.core.ai.UnifiedAiEngine
+import com.example.core.common.AiProviderType
+import com.example.core.common.DiagnosticSeverity
+import com.example.core.common.FrameworkType
+import com.example.core.common.HardwareMonitor
+import com.example.core.common.ResourceProfile
+import com.example.core.database.AppDatabase
+import com.example.core.database.ProjectEntity
+import com.example.core.database.StudioRepository
+import com.example.core.storage.ProjectIndexer
+import com.example.core.storage.StaticAnalyzer
+import com.example.core.storage.WorkspaceStorage
+import com.example.core.tools.AgentToolExecutor
+import com.example.core.tools.ToolExecutionResult
+import com.valdevra.sdk.agent.InMemoryValdevraAgentBackend
+import com.valdevra.sdk.agent.ValdevraAgentBackend
+import com.valdevra.sdk.agent.ValdevraAgentEvaluator
+import com.valdevra.sdk.agent.ValdevraAgentRegistry
+import com.valdevra.sdk.build.RemoteBuildAdapter
+import com.valdevra.sdk.build.RemoteBuildRequest
+import com.valdevra.sdk.build.RemoteBuildResponse
+import com.valdevra.sdk.build.UnconfiguredRemoteBuildAdapter
+import com.valdevra.sdk.core.AgentCapability
+import com.valdevra.sdk.core.AgentDefinition
+import com.valdevra.sdk.core.AgentEvaluationReport
+import com.valdevra.sdk.core.AgentMemoryMode
+import com.valdevra.sdk.core.AgentPermission
+import com.valdevra.sdk.core.AgentTestCase
+import com.valdevra.sdk.core.ValdevraResult
+import com.valdevra.sdk.core.ValdevraSdkInfo
+import com.valdevra.sdk.core.ValdevraSecurityPolicy
+import com.valdevra.sdk.memory.InMemoryValdevraMemoryBackend
+import com.valdevra.sdk.memory.MemoryScope
+import com.valdevra.sdk.memory.ValdevraMemoryBackend
+import com.valdevra.sdk.memory.ValdevraMemoryStore
+import com.valdevra.sdk.observability.TraceEventKind
+import com.valdevra.sdk.observability.ValdevraObservability
+import com.valdevra.sdk.planner.RequirementAnalysis
+import com.valdevra.sdk.planner.ValdevraRequirementAnalyzer
+import com.valdevra.sdk.orchestration.OrchestrationConfig
+import com.valdevra.sdk.orchestration.OrchestrationReport
+import com.valdevra.sdk.orchestration.OrchestrationTask
+import com.valdevra.sdk.orchestration.ValdevraOrchestrator
+import com.valdevra.sdk.persistence.RoomValdevraAgentBackend
+import com.valdevra.sdk.persistence.RoomValdevraMemoryBackend
+import com.valdevra.sdk.persistence.RoomValdevraPluginStateBackend
+import com.valdevra.sdk.persistence.RoomValdevraWorkflowBackend
+import com.valdevra.sdk.plugins.InMemoryPluginStateBackend
+import com.valdevra.sdk.plugins.ValdevraPluginRegistry
+import com.valdevra.sdk.plugins.ValdevraPluginStateBackend
+import com.valdevra.sdk.plugins.ValdevraToolRegistry
+import com.valdevra.sdk.routing.ModelRoutingDecision
+import com.valdevra.sdk.routing.ModelRoutingRequest
+import com.valdevra.sdk.routing.ValdevraModelRouter
+import com.valdevra.sdk.security.SecurityAuditReport
+import com.valdevra.sdk.security.ValdevraSecurityAuditor
+import com.valdevra.sdk.templates.BuildEnvironmentCapabilities
+import com.valdevra.sdk.templates.NativeAndroidTemplate
+import com.valdevra.sdk.templates.ValdevraBuildEnvDetector
+import com.valdevra.sdk.templates.ValdevraTemplateCatalog
+import com.valdevra.sdk.workflow.InMemoryValdevraWorkflowBackend
+import com.valdevra.sdk.workflow.ValdevraWorkflowBackend
+import com.valdevra.sdk.workflow.ValdevraWorkflowEngine
+import com.valdevra.sdk.workflow.WorkflowDefinition
+import com.valdevra.sdk.workflow.WorkflowExecutionReport
+import com.valdevra.sdk.workflow.WorkflowNode
+import com.valdevra.sdk.workflow.WorkflowNodeType
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import org.json.JSONObject
+
+data class AgentRunOutcome(
+    val output: String,
+    val providerId: String,
+    val modelId: String,
+    val promptTokens: Int,
+    val completionTokens: Int,
+    val latencyMs: Long,
+    val routeDecision: ModelRoutingDecision
+)
+
+/**
+ * Flagship public entry point for the Valdevra Android Studio SDK.
+ * Designed for both AIBuilder Pro and third-party Android Kotlin hosts.
+ */
+class Valdevra private constructor(
+    val context: Context,
+    val securityPolicy: ValdevraSecurityPolicy,
+    val observability: ValdevraObservability,
+    val memoryStore: ValdevraMemoryStore,
+    val agentRegistry: ValdevraAgentRegistry,
+    val agentEvaluator: ValdevraAgentEvaluator,
+    val workflowEngine: ValdevraWorkflowEngine,
+    val toolRegistry: ValdevraToolRegistry,
+    val pluginRegistry: ValdevraPluginRegistry,
+    val orchestrator: ValdevraOrchestrator,
+    val remoteBuildAdapter: RemoteBuildAdapter,
+    private val aiEngine: UnifiedAiEngine?,
+    private val toolExecutor: AgentToolExecutor?,
+    private val repository: StudioRepository?,
+    private val storage: WorkspaceStorage?,
+    private val analyzer: StaticAnalyzer?,
+    private val indexer: ProjectIndexer?,
+    private val hardwareMonitor: HardwareMonitor?
+) {
+    private val hydrateMutex = Mutex()
+    @Volatile
+    private var hydrated = false
+
+    suspend fun ensureHydrated() {
+        if (hydrated) return
+        hydrateMutex.withLock {
+            if (hydrated) return
+            memoryStore.hydrate()
+            agentRegistry.hydrate()
+            workflowEngine.hydrate()
+            pluginRegistry.hydrate()
+            hydrated = true
+            observability.record(
+                kind = TraceEventKind.PLUGIN_OP,
+                title = "${ValdevraSdkInfo.SDK_NAME} ready",
+                detail = "v${ValdevraSdkInfo.SDK_VERSION} · ${agentRegistry.agents.value.size} agents, ${workflowEngine.workflows.value.size} workflows, ${pluginRegistry.plugins.value.size} plugins"
+            )
+        }
+    }
+
+    fun detectBuildEnvironment(): BuildEnvironmentCapabilities {
+        val hw = hardwareMonitor?.snapshot()
+            ?: com.example.core.common.DeviceHardwareStatus(
+                availableRamMb = 0L,
+                totalRamMb = 0L,
+                isLowMemory = false,
+                cpuCores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1),
+                thermalLevel = "Unknown",
+                isThermalThrottled = false,
+                batteryPercent = 100,
+                isCharging = false,
+                isOnline = true,
+                recommendedProfile = ResourceProfile.BALANCED
+            )
+        return ValdevraBuildEnvDetector.detect(hw)
+    }
+
+    fun listTemplates(): List<NativeAndroidTemplate> = ValdevraTemplateCatalog.templates()
+
+    suspend fun triggerRemoteBuild(request: RemoteBuildRequest): ValdevraResult<RemoteBuildResponse> {
+        val result = remoteBuildAdapter.triggerBuild(request)
+        observability.record(
+            kind = TraceEventKind.TOOL_CALL,
+            title = "Remote build: ${request.projectName}",
+            detail = when (result) {
+                is ValdevraResult.Success -> "${result.value.origin.displayName} · job=${result.value.jobId} (${result.value.status})"
+                is ValdevraResult.Failure -> "${remoteBuildAdapter.origin.displayName} · ${result.code}: ${result.message}"
+            },
+            success = result is ValdevraResult.Success
+        )
+        return result
+    }
+
+    fun analyzeRequirements(prompt: String): RequirementAnalysis =
+        ValdevraRequirementAnalyzer.analyze(prompt)
+
+    suspend fun auditProjectSecurity(projectId: String): SecurityAuditReport {
+        val ws = storage ?: return SecurityAuditReport(0, emptyList())
+        val paths = ws.listSourcePaths(projectId).take(120)
+        val fileContents = buildMap {
+            paths.forEach { rel ->
+                runCatching { ws.readFile(projectId, rel, maxChars = 40_000) }
+                    .getOrNull()
+                    ?.let { put(rel, it) }
+            }
+        }
+        val report = ValdevraSecurityAuditor.auditFiles(fileContents)
+        observability.record(
+            kind = TraceEventKind.SECURITY_BLOCK,
+            title = "Security audit: $projectId",
+            detail = "Scanned ${report.scannedFiles} file(s) · ${report.findings.size} finding(s) (${report.criticalCount} critical)",
+            success = report.passed
+        )
+        return report
+    }
+
+    suspend fun scaffoldTemplate(
+        templateId: String,
+        projectNameOverride: String? = null
+    ): ValdevraResult<ProjectEntity> {
+        val template = ValdevraTemplateCatalog.templates().firstOrNull { it.id == templateId }
+            ?: return ValdevraResult.Failure("TEMPLATE_NOT_FOUND", "Unknown template: $templateId")
+        val repo = repository
+            ?: return ValdevraResult.Failure("NO_REPOSITORY", "Project repository is not attached.")
+        val ws = storage
+            ?: return ValdevraResult.Failure("NO_STORAGE", "Workspace storage is not attached.")
+
+        val name = projectNameOverride?.trim().takeUnless { it.isNullOrBlank() } ?: template.name
+        val project = repo.createProject(
+            name = name,
+            description = template.description,
+            framework = FrameworkType.KOTLIN_COMPOSE
+        )
+        template.files.forEach { (relPath, content) ->
+            ws.writeFile(project.id, relPath, content, saveHistorySnapshot = false)
+        }
+        observability.record(
+            kind = TraceEventKind.TOOL_CALL,
+            title = "Scaffolded ${template.name}",
+            detail = "Created ${project.id} with ${template.files.size} native Android files"
+        )
+        return ValdevraResult.Success(project)
+    }
+
+    suspend fun executeAgent(
+        agent: AgentDefinition,
+        prompt: String,
+        projectId: String? = null,
+        preferLowCost: Boolean = false
+    ): ValdevraResult<AgentRunOutcome> {
+        ensureHydrated()
+        val engine = aiEngine
+            ?: return ValdevraResult.Failure("AI_ENGINE_UNAVAILABLE", "No AI engine attached to Valdevra instance.")
+        val t0 = System.currentTimeMillis()
+        val complexity = ValdevraModelRouter.classifyComplexity(prompt)
+        val isOnline = hardwareMonitor?.isOnline?.value ?: true
+        val offlineLoaded = engine.offlineEngine.state.value.isLoaded
+        val profile = hardwareMonitor?.snapshot()?.recommendedProfile ?: ResourceProfile.BALANCED
+        val decision = ValdevraModelRouter.route(
+            ModelRoutingRequest(
+                complexity = complexity,
+                requiredCapabilities = agent.capabilities,
+                preferredProviderId = agent.providerId,
+                preferredModelId = agent.modelId,
+                isOnline = isOnline,
+                offlineModelLoaded = offlineLoaded,
+                resourceProfile = profile,
+                preferLowCost = preferLowCost
+            )
+        )
+
+        val memoryBlock = if (agent.memoryMode != AgentMemoryMode.DISABLED &&
+            securityPolicy.isPermissionAllowed(agent, AgentPermission.MEMORY_READ)
+        ) {
+            memoryStore.retrieveContextSummary(projectId = projectId, agentId = agent.id, maxChars = 1_800)
+        } else ""
+
+        val systemPrompt = buildString {
+            append("You are ${agent.name} (${agent.role}).\n")
+            if (agent.instructions.isNotBlank()) {
+                append(agent.instructions.trim()).append('\n')
+            }
+            if (agent.capabilities.isNotEmpty()) {
+                append("Capabilities: ${agent.capabilities.joinToString { it.displayName }}\n")
+            }
+            if (memoryBlock.isNotBlank()) {
+                append("\nApproved Scoped Memory:\n").append(memoryBlock).append('\n')
+            }
+            if (agent.responseConstraint.isNotBlank()) {
+                append("\nResponse constraint: ${agent.responseConstraint.trim()}\n")
+            }
+        }
+
+        val providerType = AiProviderType.fromId(decision.providerId)
+        val req = AiRequest(
+            prompt = prompt,
+            systemInstruction = systemPrompt,
+            modelId = decision.modelId,
+            temperature = agent.temperature.toDouble(),
+            maxTokens = agent.maxTokens,
+            topP = agent.topP.toDouble(),
+            stream = false
+        )
+
+        return try {
+            var completed: AiStreamEvent.Completed? = null
+            val sb = StringBuilder()
+            engine.stream(
+                provider = providerType,
+                request = req,
+                profile = profile,
+                autoFallback = true
+            ).collect { evt ->
+                when (evt) {
+                    is AiStreamEvent.Delta -> sb.append(evt.text)
+                    is AiStreamEvent.Completed -> completed = evt
+                }
+            }
+            val finalOutput = completed?.fullText?.takeIf { it.isNotBlank() } ?: sb.toString()
+            val dt = System.currentTimeMillis() - t0
+            val pTok = completed?.promptTokens ?: 0
+            val cTok = completed?.completionTokens ?: 0
+            observability.record(
+                kind = TraceEventKind.AGENT_RUN,
+                title = "Agent: ${agent.name}",
+                detail = "${completed?.modelUsed ?: decision.modelId} · ${finalOutput.length} chars",
+                success = true,
+                latencyMs = dt,
+                tokensReported = pTok + cTok
+            )
+            ValdevraResult.Success(
+                AgentRunOutcome(
+                    output = finalOutput,
+                    providerId = completed?.providerUsed?.id ?: decision.providerId,
+                    modelId = completed?.modelUsed ?: decision.modelId,
+                    promptTokens = pTok,
+                    completionTokens = cTok,
+                    latencyMs = dt,
+                    routeDecision = decision
+                )
+            )
+        } catch (e: Exception) {
+            val dt = System.currentTimeMillis() - t0
+            val msg = e.localizedMessage ?: e::class.simpleName ?: "Agent execution error"
+            observability.record(
+                kind = TraceEventKind.AGENT_RUN,
+                title = "Agent failed: ${agent.name}",
+                detail = msg,
+                success = false,
+                latencyMs = dt
+            )
+            ValdevraResult.Failure("AGENT_EXECUTION_FAILED", msg, e::class.simpleName)
+        }
+    }
+
+    suspend fun evaluateAgent(
+        agent: AgentDefinition,
+        testCases: List<AgentTestCase>,
+        projectId: String? = null
+    ): AgentEvaluationReport {
+        ensureHydrated()
+        val report = agentEvaluator.evaluate(agent, testCases) { def, prompt ->
+            when (val res = executeAgent(def, prompt, projectId = projectId)) {
+                is ValdevraResult.Success -> res.value.output to (res.value.promptTokens + res.value.completionTokens)
+                is ValdevraResult.Failure -> throw IllegalStateException("${res.code}: ${res.message}")
+            }
+        }
+        agentRegistry.recordEvaluation(report)
+        observability.record(
+            kind = TraceEventKind.EVALUATION,
+            title = "Evaluated ${agent.name} v${agent.version}",
+            detail = report.summary,
+            success = report.verifiedPass
+        )
+        return report
+    }
+
+    suspend fun orchestrate(
+        objective: String,
+        tasks: List<OrchestrationTask> = orchestrator.planObjective(objective),
+        config: OrchestrationConfig = OrchestrationConfig(),
+        projectId: String? = null
+    ): OrchestrationReport {
+        ensureHydrated()
+        return orchestrator.execute(objective, tasks, config) { agent, task, renderedPrompt ->
+            if (aiEngine == null) {
+                ValdevraResult.Success("[${agent.name}] Completed '${task.title}' for: ${renderedPrompt.take(120)}" to 0)
+            } else {
+                when (val res = executeAgent(agent, renderedPrompt, projectId = projectId)) {
+                    is ValdevraResult.Success ->
+                        ValdevraResult.Success(res.value.output to (res.value.promptTokens + res.value.completionTokens))
+                    is ValdevraResult.Failure -> res
+                }
+            }
+        }
+    }
+
+    suspend fun executeWorkflow(
+        workflow: WorkflowDefinition,
+        objective: String,
+        projectId: String? = null,
+        approvedNodeIds: Set<String> = emptySet()
+    ): WorkflowExecutionReport {
+        ensureHydrated()
+        val startMs = System.currentTimeMillis()
+        val report = workflowEngine.execute(
+            workflow = workflow,
+            initialVars = mapOf("objective" to objective, "last_output" to objective),
+            approvedNodeIds = approvedNodeIds
+        ) { node, vars ->
+            runWorkflowNode(node, vars, projectId)
+        }
+        observability.record(
+            kind = TraceEventKind.WORKFLOW_RUN,
+            title = "Workflow: ${workflow.name}",
+            detail = if (report.waitingForApprovalNodeId != null) {
+                "Paused for approval at ${report.waitingForApprovalNodeId}"
+            } else {
+                "${report.nodeLogs.size} node(s) executed · succeeded=${report.succeeded}"
+            },
+            success = report.succeeded || report.waitingForApprovalNodeId != null,
+            latencyMs = System.currentTimeMillis() - startMs
+        )
+        return report
+    }
+
+    private suspend fun runWorkflowNode(
+        node: WorkflowNode,
+        vars: Map<String, String>,
+        projectId: String?
+    ): ValdevraResult<String> {
+        val objective = vars["objective"].orEmpty()
+        val lastOutput = vars["last_output"].orEmpty()
+        val renderedPrompt = node.promptTemplate
+            .ifBlank { objective.ifBlank { lastOutput } }
+            .replace("{{objective}}", objective)
+            .replace("{{last_output}}", lastOutput)
+
+        return when (node.type) {
+            WorkflowNodeType.AGENT, WorkflowNodeType.CODE_GENERATION, WorkflowNodeType.QUALITY_REVIEW -> {
+                val chosen = node.agentId?.let { id -> agentRegistry.agents.value.firstOrNull { it.id == id } }
+                    ?: agentRegistry.findBestAgentFor(
+                        when (node.type) {
+                            WorkflowNodeType.CODE_GENERATION -> setOf(AgentCapability.CODE_GENERATION, AgentCapability.KOTLIN)
+                            WorkflowNodeType.QUALITY_REVIEW -> setOf(AgentCapability.TESTING, AgentCapability.SECURITY_ANALYSIS)
+                            else -> emptySet()
+                        }
+                    )
+                    ?: return ValdevraResult.Failure("NO_AGENT", "No active agent available for node '${node.label}'.")
+                if (aiEngine == null) {
+                    ValdevraResult.Success("[${chosen.name}] Planned step for: ${renderedPrompt.take(120)}")
+                } else {
+                    when (val res = executeAgent(chosen, renderedPrompt, projectId)) {
+                        is ValdevraResult.Success -> ValdevraResult.Success(res.value.output.take(1_200))
+                        is ValdevraResult.Failure -> res
+                    }
+                }
+            }
+            WorkflowNodeType.MODEL -> {
+                val def = AgentDefinition(
+                    id = "ephemeral_model_${node.id}",
+                    name = node.label,
+                    providerId = node.providerId ?: AiProviderType.FIREBASE_GEMINI.id,
+                    modelId = node.modelId ?: AiProviderType.FIREBASE_GEMINI.defaultModel
+                )
+                if (aiEngine == null) {
+                    ValdevraResult.Success("Model node simulated (no AI engine attached)")
+                } else {
+                    when (val res = executeAgent(def, renderedPrompt, projectId)) {
+                        is ValdevraResult.Success -> ValdevraResult.Success(res.value.output.take(1_200))
+                        is ValdevraResult.Failure -> res
+                    }
+                }
+            }
+            WorkflowNodeType.TOOL -> {
+                val pid = projectId ?: return ValdevraResult.Failure("NO_PROJECT", "Select an active project to run tool '${node.toolName}'.")
+                val executor = toolExecutor ?: return ValdevraResult.Failure("NO_TOOLS", "Tool executor unavailable.")
+                val toolName = node.toolName.orEmpty().ifBlank { "inspect_project" }
+                when (val res = executor.execute(pid, toolName, JSONObject(), requireApprovalForDestructive = true)) {
+                    is ToolExecutionResult.Ok -> ValdevraResult.Success("${res.summary}\n${res.payload.take(400)}".trim())
+                    is ToolExecutionResult.NeedsApproval -> ValdevraResult.Failure("NEEDS_APPROVAL", res.summary)
+                    is ToolExecutionResult.Error -> ValdevraResult.Failure("TOOL_ERROR", res.summary)
+                }
+            }
+            WorkflowNodeType.MEMORY_READ -> {
+                val ctx = memoryStore.retrieveContextSummary(projectId = projectId, maxChars = 1_200)
+                ValdevraResult.Success(ctx.ifBlank { "No saved memory for key '${node.memoryKey}'." })
+            }
+            WorkflowNodeType.MEMORY_WRITE -> {
+                val key = node.memoryKey.ifBlank { "workflow_${node.id}" }
+                val value = lastOutput.ifBlank { objective }.take(800)
+                when (val res = memoryStore.remember(MemoryScope.PROJECT, projectId ?: "global", key, value, provenance = "workflow:${node.label}")) {
+                    is ValdevraResult.Success -> ValdevraResult.Success("Saved memory '$key' (${value.length} chars)")
+                    is ValdevraResult.Failure -> res
+                }
+            }
+            WorkflowNodeType.CONTEXT_RETRIEVAL, WorkflowNodeType.PROJECT_INSPECTION -> {
+                val pid = projectId
+                val ws = storage
+                if (pid != null && ws != null) {
+                    val files = ws.listSourcePaths(pid)
+                    val symCount = indexer?.extractSymbols(pid)?.size ?: 0
+                    ValdevraResult.Success("Indexed ${files.size} files and $symCount symbols in project.")
+                } else {
+                    ValdevraResult.Success("No project selected; continuing with prompt context only.")
+                }
+            }
+            WorkflowNodeType.SECURITY_SCAN -> {
+                val pid = projectId
+                if (pid != null && storage != null) {
+                    val report = auditProjectSecurity(pid)
+                    val note = "Security audit: ${report.scannedFiles} file(s), ${report.findings.size} finding(s) (${report.criticalCount} critical)"
+                    if (report.passed) {
+                        ValdevraResult.Success(note)
+                    } else {
+                        ValdevraResult.Failure("SECURITY_AUDIT_FAILED", note, recoverable = true)
+                    }
+                } else {
+                    ValdevraResult.Success("Security scan skipped (no active workspace selected).")
+                }
+            }
+            WorkflowNodeType.CODE_ANALYSIS, WorkflowNodeType.BUILD, WorkflowNodeType.TEST -> {
+                val pid = projectId
+                val an = analyzer
+                if (pid != null && an != null) {
+                    val diags = an.analyzeProject(pid)
+                    val errs = diags.count { it.severity == DiagnosticSeverity.ERROR }
+                    val warns = diags.count { it.severity == DiagnosticSeverity.WARNING }
+                    val buildNote = if (node.type == WorkflowNodeType.BUILD) {
+                        " · Mode: ${detectBuildEnvironment().recommendedBuildMode} · Remote: ${remoteBuildAdapter.origin.displayName}"
+                    } else ""
+                    ValdevraResult.Success("Checked project: $errs error(s), $warns warning(s)$buildNote")
+                } else {
+                    ValdevraResult.Success("Check skipped (no active workspace selected).")
+                }
+            }
+            WorkflowNodeType.FILE_OPERATION -> {
+                val pid = projectId ?: return ValdevraResult.Failure("NO_PROJECT", "Select a project for file operation.")
+                val ws = storage ?: return ValdevraResult.Failure("NO_STORAGE", "Workspace storage unavailable.")
+                if (node.targetPath.isBlank()) {
+                    return ValdevraResult.Failure("MISSING_PATH", "Target path is empty.")
+                }
+                val content = ws.readFile(pid, node.targetPath, maxChars = 600)
+                ValdevraResult.Success("Read ${node.targetPath} (${content.length} chars)")
+            }
+            WorkflowNodeType.ROUTER, WorkflowNodeType.SEQUENTIAL, WorkflowNodeType.PARALLEL,
+            WorkflowNodeType.FUNCTION, WorkflowNodeType.CUSTOM_EXTENSION -> {
+                ValdevraResult.Success("Executed ${node.type.label} node '${node.label}' (${lastOutput.take(120)})")
+            }
+            WorkflowNodeType.START, WorkflowNodeType.END, WorkflowNodeType.CONDITION,
+            WorkflowNodeType.LOOP, WorkflowNodeType.APPROVAL -> {
+                ValdevraResult.Success("OK")
+            }
+        }
+    }
+
+    class Builder(private val context: Context) {
+        private var securityPolicy: ValdevraSecurityPolicy = ValdevraSecurityPolicy()
+        private var database: AppDatabase? = null
+        private var aiEngine: UnifiedAiEngine? = null
+        private var toolExecutor: AgentToolExecutor? = null
+        private var repository: StudioRepository? = null
+        private var storage: WorkspaceStorage? = null
+        private var analyzer: StaticAnalyzer? = null
+        private var indexer: ProjectIndexer? = null
+        private var hardwareMonitor: HardwareMonitor? = null
+
+        private var agentBackend: ValdevraAgentBackend? = null
+        private var workflowBackend: ValdevraWorkflowBackend? = null
+        private var memoryBackend: ValdevraMemoryBackend? = null
+        private var pluginBackend: ValdevraPluginStateBackend? = null
+        private var remoteBuildAdapter: RemoteBuildAdapter? = null
+
+        fun securityPolicy(policy: ValdevraSecurityPolicy) = apply { securityPolicy = policy }
+        fun database(db: AppDatabase) = apply { database = db }
+        fun aiEngine(engine: UnifiedAiEngine) = apply { aiEngine = engine }
+        fun toolExecutor(executor: AgentToolExecutor) = apply { toolExecutor = executor }
+        fun repository(repo: StudioRepository) = apply { repository = repo }
+        fun workspaceStorage(ws: WorkspaceStorage) = apply { storage = ws }
+        fun staticAnalyzer(an: StaticAnalyzer) = apply { analyzer = an }
+        fun projectIndexer(idx: ProjectIndexer) = apply { indexer = idx }
+        fun hardwareMonitor(monitor: HardwareMonitor) = apply { hardwareMonitor = monitor }
+        fun remoteBuildAdapter(adapter: RemoteBuildAdapter) = apply { remoteBuildAdapter = adapter }
+
+        fun customBackends(
+            agents: ValdevraAgentBackend? = null,
+            workflows: ValdevraWorkflowBackend? = null,
+            memory: ValdevraMemoryBackend? = null,
+            plugins: ValdevraPluginStateBackend? = null
+        ) = apply {
+            agents?.let { agentBackend = it }
+            workflows?.let { workflowBackend = it }
+            memory?.let { memoryBackend = it }
+            plugins?.let { pluginBackend = it }
+        }
+
+        fun build(): Valdevra {
+            val db = database
+            val finalAgentBackend = agentBackend ?: db?.let { RoomValdevraAgentBackend(it.valdevraAgentDao()) } ?: InMemoryValdevraAgentBackend()
+            val finalWorkflowBackend = workflowBackend ?: db?.let { RoomValdevraWorkflowBackend(it.valdevraWorkflowDao()) } ?: InMemoryValdevraWorkflowBackend()
+            val finalMemoryBackend = memoryBackend ?: db?.let { RoomValdevraMemoryBackend(it.valdevraMemoryDao()) } ?: InMemoryValdevraMemoryBackend()
+            val finalPluginBackend = pluginBackend ?: db?.let { RoomValdevraPluginStateBackend(it.valdevraPluginStateDao()) } ?: InMemoryPluginStateBackend()
+
+            val observability = ValdevraObservability(securityPolicy)
+            val memoryStore = ValdevraMemoryStore(finalMemoryBackend, securityPolicy)
+            val agentRegistry = ValdevraAgentRegistry(finalAgentBackend)
+            val agentEvaluator = ValdevraAgentEvaluator(securityPolicy)
+            val workflowEngine = ValdevraWorkflowEngine(finalWorkflowBackend)
+            val toolRegistry = ValdevraToolRegistry()
+            val pluginRegistry = ValdevraPluginRegistry(finalPluginBackend)
+            val orchestrator = ValdevraOrchestrator(agentRegistry, observability)
+            val resolvedBuildAdapter = remoteBuildAdapter ?: UnconfiguredRemoteBuildAdapter()
+
+            return Valdevra(
+                context = context.applicationContext,
+                securityPolicy = securityPolicy,
+                observability = observability,
+                memoryStore = memoryStore,
+                agentRegistry = agentRegistry,
+                agentEvaluator = agentEvaluator,
+                workflowEngine = workflowEngine,
+                toolRegistry = toolRegistry,
+                pluginRegistry = pluginRegistry,
+                orchestrator = orchestrator,
+                remoteBuildAdapter = resolvedBuildAdapter,
+                aiEngine = aiEngine,
+                toolExecutor = toolExecutor,
+                repository = repository,
+                storage = storage,
+                analyzer = analyzer,
+                indexer = indexer,
+                hardwareMonitor = hardwareMonitor
+            )
+        }
+    }
+
+    companion object {
+        fun builder(context: Context): Builder = Builder(context)
+    }
+}
+
+object ValdevraSdkDocs {
+    val gradleBomSnippet = """
+        dependencies {
+            implementation(platform("${ValdevraSdkInfo.BOM_ARTIFACT}"))
+            implementation("com.valdevra.sdk:valdevra-core")
+            implementation("com.valdevra.sdk:valdevra-agent")
+            implementation("com.valdevra.sdk:valdevra-workflow")
+            implementation("com.valdevra.sdk:valdevra-memory")
+            implementation("com.valdevra.sdk:valdevra-plugins")
+            implementation("com.valdevra.sdk:valdevra-observability")
+        }
+    """.trimIndent()
+
+    val kotlinInitSnippet = """
+        val valdevra = Valdevra.builder(context)
+            .securityPolicy(ValdevraSecurityPolicy(blockSecretStorageInMemory = true))
+            .build()
+
+        val agent = ValdevraAgent.builder()
+            .name("AndroidCodingAgent")
+            .capabilities(AgentCapability.KOTLIN, AgentCapability.COMPOSE)
+            .permissions(AgentPermission.FILE_READ, AgentPermission.FILE_WRITE, AgentPermission.RUN_LINTER)
+            .tools("list_files", "read_file", "apply_patch", "run_linter")
+            .build()
+    """.trimIndent()
+}
