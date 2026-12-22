@@ -91,6 +91,7 @@ class ValdevraMemoryStore(
     ): ValdevraResult<ValdevraMemoryEntry> {
         val cleanKey = key.trim()
         val cleanContent = content.trim()
+        val cleanOwnerId = ownerId.trim().ifBlank { "global" }
         if (cleanKey.isBlank() || cleanContent.isBlank()) {
             return ValdevraResult.Failure("INVALID_MEMORY", "Memory key and content cannot be empty.")
         }
@@ -104,12 +105,12 @@ class ValdevraMemoryStore(
         }
         val now = System.currentTimeMillis()
         val existing = _entries.value.firstOrNull {
-            it.scope == scope && it.ownerId == ownerId && it.key.equals(cleanKey, ignoreCase = true)
+            it.scope == scope && it.ownerId == cleanOwnerId && it.key.equals(cleanKey, ignoreCase = true)
         }
         val entry = ValdevraMemoryEntry(
             id = existing?.id ?: "mem_${UUID.randomUUID().toString().take(8)}",
             scope = scope,
-            ownerId = ownerId.ifBlank { "global" },
+            ownerId = cleanOwnerId,
             key = cleanKey,
             content = cleanContent,
             provenance = provenance.ifBlank { "user" },

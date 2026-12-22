@@ -479,7 +479,10 @@ data class BuildProgressState(
     val maxLoopPasses: Int = 1,
     val isProEdition: Boolean = false,
     val qualityScore: Int = 0,
-    val qualityLabel: String = ""
+    val qualityLabel: String = "",
+    val codegenTierLabel: String = "",
+    val autoRepairsCount: Int = 0,
+    val skeletonFilesCount: Int = 0
 ) {
     companion object {
         fun defaultPhases(): List<DevelopmentPhase> = listOf(

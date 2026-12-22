@@ -27,6 +27,8 @@ class AppContainer(context: Context) {
     private val appScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     @Volatile
     private var cachedRemoteBuildUrl: String = ""
+    @Volatile
+    private var valdevraInstance: Valdevra? = null
 
     val hardwareMonitor by lazy { HardwareMonitor(appContext) }
     val keystoreVault by lazy { KeystoreVault(appContext) }
@@ -52,7 +54,8 @@ class AppContainer(context: Context) {
             vault = keystoreVault,
             hardwareMonitor = hardwareMonitor,
             repository = repository,
-            settingsPrefs = settingsPreferences
+            settingsPrefs = settingsPreferences,
+            unhealthyProviderIdsProvider = { valdevraInstance?.usageTracker?.unhealthyProviderIds().orEmpty() }
         )
     }
 
@@ -88,7 +91,9 @@ class AppContainer(context: Context) {
             )
             .build()
             .also { sdk ->
-                unifiedAiEngine.setTelemetryListener { provId, modelId, pTok, cTok, latencyMs, ok, fallbackFrom, err ->
+                valdevraInstance = sdk
+                agentToolExecutor.attachValdevra(sdk)
+                unifiedAiEngine.setTelemetryListener { provId, modelId, pTok, cTok, latencyMs, ok, fallbackFrom, err, projId, verified ->
                     sdk.recordHostAiCall(
                         providerId = provId,
                         modelId = modelId,
@@ -97,7 +102,9 @@ class AppContainer(context: Context) {
                         latencyMs = latencyMs,
                         success = ok,
                         fallbackFromProviderId = fallbackFrom,
-                        errorMessage = err
+                        errorMessage = err,
+                        projectId = projId,
+                        isVerifiedProviderUsage = verified
                     )
                 }
             }

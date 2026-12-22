@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -365,7 +366,7 @@ fun CodeEditorScreen(
     }
 
     Scaffold(
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        contentWindowInsets = if (embeddedInWorkspace) WindowInsets(0, 0, 0, 0) else WindowInsets.navigationBars,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             if (!embeddedInWorkspace) {
@@ -948,6 +949,7 @@ fun CodeEditorScreen(
             settingsPrefs = settingsPrefs,
             frameworkName = activeFrameworkName,
             projectSymbolsSummary = symbolSummary,
+            projectId = projectId,
             onApplyCode = { patched ->
                 updateActiveValue(TextFieldValue(patched, TextRange(0)))
                 scope.launch { snackbarHostState.showSnackbar("Applied AI patch to ${activeTab.path} (tap Save to persist)") }

@@ -179,6 +179,10 @@ class ValdevraWorkflowEngine(
     private val _activeNodeStatuses = MutableStateFlow<Map<String, NodeExecutionStatus>>(emptyMap())
     val activeNodeStatuses: StateFlow<Map<String, NodeExecutionStatus>> = _activeNodeStatuses.asStateFlow()
 
+    fun resetNodeStatuses() {
+        _activeNodeStatuses.value = emptyMap()
+    }
+
     suspend fun hydrate() {
         val loaded = backend.loadWorkflows()
         val ids = loaded.map { it.id }.toSet()

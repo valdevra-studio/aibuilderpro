@@ -248,7 +248,8 @@ class Valdevra private constructor(
         success: Boolean,
         fallbackFromProviderId: String? = null,
         errorMessage: String? = null,
-        projectId: String? = null
+        projectId: String? = null,
+        isVerifiedProviderUsage: Boolean = false
     ) {
         val safeErr = errorMessage?.let { securityPolicy.redactSecrets(it.take(180)) }
         usageTracker.recordProviderHealth(
@@ -264,10 +265,16 @@ class Valdevra private constructor(
                 promptTokens = promptTokens,
                 completionTokens = completionTokens,
                 projectId = projectId,
-                isVerifiedProviderUsage = false
+                isVerifiedProviderUsage = isVerifiedProviderUsage
             )
         }
         if (fallbackFromProviderId != null && fallbackFromProviderId != providerId) {
+            usageTracker.recordProviderHealth(
+                providerId = fallbackFromProviderId,
+                success = false,
+                latencyMs = latencyMs,
+                errorMessage = "Failed over to $providerId ($modelId)"
+            )
             eventBus.emit(
                 type = LifecycleEventType.PROVIDER_FAILOVER,
                 subject = "$fallbackFromProviderId → $providerId",
@@ -280,7 +287,7 @@ class Valdevra private constructor(
             kind = TraceEventKind.MODEL_CALL,
             title = "Host AI: $providerId ($modelId)",
             detail = if (success) {
-                "${promptTokens + completionTokens} tok · ${latencyMs}ms"
+                "${promptTokens + completionTokens} tok (${if (isVerifiedProviderUsage) "verified" else "est."}) · ${latencyMs}ms"
             } else {
                 "FAILED (${latencyMs}ms): ${safeErr ?: "error"}"
             },
@@ -296,6 +303,73 @@ class Valdevra private constructor(
             success = success
         )
     }
+
+    /**
+     * Completes a native Android Kotlin/Compose workspace with any missing Gradle, Manifest,
+     * resource, Theme, MainActivity, JUnit test, .gitignore, and README files without LLM calls.
+     * Existing user/AI-written files are preserved verbatim unless a safe additive update
+     * (INTERNET permission, exported attribute, or inferred dependency) is needed.
+     */
+    suspend fun completeAndroidProjectSkeleton(
+        projectId: String,
+        projectName: String
+    ): com.valdevra.sdk.codegen.SkeletonCompletionResult {
+        val ws = storage ?: return com.valdevra.sdk.codegen.SkeletonCompletionResult(
+            filesToWrite = emptyMap(),
+            addedPaths = emptyList(),
+            updatedPaths = emptyList(),
+            inferredDependencies = emptyList(),
+            detectedPackage = "com.app.starter"
+        )
+        val existingPaths = ws.listSourcePaths(projectId)
+        val snapshot = linkedMapOf<String, String>()
+        existingPaths.take(150).forEach { path ->
+            snapshot[path] = ws.readFile(projectId, path, maxChars = 60_000)
+        }
+        val result = codegen.completeAndroidSkeleton(projectName, snapshot)
+        result.filesToWrite.forEach { (path, content) ->
+            val valid = safePatchEngine.validatePath(path)
+            if (valid is ValdevraResult.Success) {
+                ws.writeFile(projectId, path, content, saveHistorySnapshot = true)
+                artifactRegistry.registerContent(
+                    projectId = projectId,
+                    path = path,
+                    kind = if (path.contains("/test/", ignoreCase = true) || path.endsWith("Test.kt", true)) {
+                        ArtifactKind.TEST
+                    } else {
+                        ArtifactKind.SOURCE
+                    },
+                    content = content,
+                    origin = "ValdevraAndroidProjectSynthesizer",
+                    summary = if (path in result.addedPaths) "Synthesized Android skeleton file" else "Added inferred dependency/permission"
+                )
+            }
+        }
+        if (result.totalChanges > 0) {
+            observability.record(
+                kind = TraceEventKind.TOOL_CALL,
+                title = "Skeleton Completed: $projectName",
+                detail = "${result.addedPaths.size} added, ${result.updatedPaths.size} updated · deps=${result.inferredDependencies.size}",
+                success = true
+            )
+            eventBus.emit(
+                type = LifecycleEventType.ARTIFACT_REGISTERED,
+                subject = projectName,
+                detail = "Completed ${result.totalChanges} Android Studio project file(s) locally",
+                projectId = projectId,
+                success = true
+            )
+        }
+        return result
+    }
+
+    /**
+     * Zero-token deterministic cleanup & repair for generated source files.
+     */
+    fun autoRepairFileContent(
+        path: String,
+        rawContent: String
+    ): com.valdevra.sdk.codegen.FileRepairOutcome = codegen.repairFile(path, rawContent)
 
     suspend fun triggerRemoteBuild(request: RemoteBuildRequest): ValdevraResult<RemoteBuildResponse> {
         val result = remoteBuildAdapter.triggerBuild(request)
@@ -520,7 +594,8 @@ class Valdevra private constructor(
                 isOnline = isOnline,
                 offlineModelLoaded = offlineLoaded,
                 resourceProfile = profile,
-                preferLowCost = preferLowCost
+                preferLowCost = preferLowCost,
+                unhealthyProviderIds = usageTracker.unhealthyProviderIds()
             )
         )
 
@@ -570,7 +645,8 @@ class Valdevra private constructor(
                 request = req,
                 profile = profile,
                 autoFallback = true,
-                respectRequestParams = true
+                respectRequestParams = true,
+                skipTelemetry = true
             ).collect { evt ->
                 when (evt) {
                     is AiStreamEvent.Delta -> sb.append(evt.text)
@@ -583,6 +659,19 @@ class Valdevra private constructor(
             val cTok = completed?.completionTokens ?: 0
             val resolvedProviderId = completed?.providerUsed?.id ?: decision.providerId
             val resolvedModel = completed?.modelUsed ?: decision.modelId
+            if (resolvedProviderId != decision.providerId) {
+                usageTracker.recordProviderHealth(
+                    providerId = decision.providerId,
+                    success = false,
+                    latencyMs = dt,
+                    errorMessage = "Failed over to $resolvedProviderId ($resolvedModel)"
+                )
+            }
+            usageTracker.recordProviderHealth(
+                providerId = resolvedProviderId,
+                success = true,
+                latencyMs = dt
+            )
             usageTracker.record(
                 providerId = resolvedProviderId,
                 modelId = resolvedModel,
@@ -591,7 +680,7 @@ class Valdevra private constructor(
                 projectId = projectId,
                 agentId = agent.id,
                 taskId = activeSessionId,
-                isVerifiedProviderUsage = false
+                isVerifiedProviderUsage = completed?.isVerifiedUsage ?: false
             )
             sessionManager.appendMessage(
                 activeSessionId,
@@ -633,6 +722,12 @@ class Valdevra private constructor(
         } catch (e: Exception) {
             val dt = System.currentTimeMillis() - t0
             val msg = e.localizedMessage ?: e::class.simpleName ?: "Agent execution error"
+            usageTracker.recordProviderHealth(
+                providerId = decision.providerId,
+                success = false,
+                latencyMs = dt,
+                errorMessage = securityPolicy.redactSecrets(msg.take(180))
+            )
             sessionManager.checkpoint(
                 activeSessionId,
                 status = ValdevraSessionStatus.FAILED,

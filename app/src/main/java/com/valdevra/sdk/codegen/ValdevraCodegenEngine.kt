@@ -35,7 +35,9 @@ data class CodegenExecutionProfile(
     val planTemperature: Double,
     val transientRetries: Int,
     val retryBackoffMs: Long,
-    val useFreshOfflineContext: Boolean
+    val useFreshOfflineContext: Boolean,
+    val minRequestSpacingMs: Long = 0L,
+    val useCompactRepairWindow: Boolean = false
 )
 
 @Serializable
@@ -56,6 +58,8 @@ data class CodegenBuildTelemetry(
     val parallelBatches: Int,
     val qualityScore: Int,
     val gatePassed: Boolean,
+    val autoRepairsApplied: Int = 0,
+    val skeletonFilesAdded: Int = 0,
     val timestampMs: Long = System.currentTimeMillis()
 )
 
@@ -63,6 +67,8 @@ data class CodegenBuildTelemetry(
 data class CodegenTelemetrySummary(
     val totalBuilds: Int = 0,
     val totalFilesGenerated: Int = 0,
+    val totalAutoRepairs: Int = 0,
+    val totalSkeletonFiles: Int = 0,
     val averageBuildMs: Long = 0L,
     val lastTier: String = "Idle",
     val lastQualityScore: Int? = null,
@@ -96,7 +102,9 @@ class ValdevraCodegenEngine(
         }
         val isSmallOrFreeModel = listOf(
             ":free", "free", "flash-lite", "flash", "mini", "nano",
-            "0.6b", "1b", "2b", "3b", "e2b", "instant", "small", "7b", "8b"
+            "0.6b", "1b", "2b", "3b", "4b", "e2b", "e4b", "instant", "small", "7b", "8b",
+            "gemma", "qwen", "llama-3.2", "phi-", "r1-distill", "codestral", "nemotron",
+            "mistral-small", "gemini-2.0-flash"
         ).any { it in model }
         val isFastOrFreeProvider = prov in setOf("groq", "gemini_api", "deepseek", "openrouter")
         if (isLowEndDevice || isSmallOrFreeModel || isFastOrFreeProvider) {
@@ -113,6 +121,12 @@ class ValdevraCodegenEngine(
         isProLoop: Boolean = false
     ): CodegenExecutionProfile {
         val tier = classifyTier(providerId, modelId, isOffline, isLowEndDevice)
+        val prov = providerId.trim().lowercase()
+        val freeRateSpacingMs = when (prov) {
+            "groq" -> 250L
+            "openrouter", "gemini_api" -> 350L
+            else -> 120L
+        }
         return when (tier) {
             GenerationTier.OFFLINE_SMALL -> CodegenExecutionProfile(
                 tier = tier,
@@ -129,7 +143,9 @@ class ValdevraCodegenEngine(
                 planTemperature = 0.1,
                 transientRetries = 1,
                 retryBackoffMs = 300L,
-                useFreshOfflineContext = true
+                useFreshOfflineContext = true,
+                minRequestSpacingMs = 0L,
+                useCompactRepairWindow = true
             )
             GenerationTier.FREE_OR_FAST_CLOUD -> CodegenExecutionProfile(
                 tier = tier,
@@ -145,8 +161,10 @@ class ValdevraCodegenEngine(
                 codeTemperature = 0.25,
                 planTemperature = 0.15,
                 transientRetries = 2,
-                retryBackoffMs = 750L,
-                useFreshOfflineContext = true
+                retryBackoffMs = 850L,
+                useFreshOfflineContext = true,
+                minRequestSpacingMs = freeRateSpacingMs,
+                useCompactRepairWindow = true
             )
             GenerationTier.PRO_CLOUD -> CodegenExecutionProfile(
                 tier = tier,
@@ -163,7 +181,9 @@ class ValdevraCodegenEngine(
                 planTemperature = 0.15,
                 transientRetries = 1,
                 retryBackoffMs = 500L,
-                useFreshOfflineContext = false
+                useFreshOfflineContext = false,
+                minRequestSpacingMs = 0L,
+                useCompactRepairWindow = false
             )
         }
     }
@@ -234,7 +254,8 @@ class ValdevraCodegenEngine(
      * strips prose/fences, removes trailing commas, and closes missing braces/brackets.
      */
     fun extractJsonObject(raw: String): String {
-        val stripped = raw.trim()
+        val noThink = ValdevraAutoRepair.stripReasoningTags(raw)
+        val stripped = noThink.trim()
             .replace(Regex("""^```(?:json)?\s*""", RegexOption.IGNORE_CASE), "")
             .replace(Regex("""\s*```$"""), "")
             .trim()
@@ -297,7 +318,7 @@ class ValdevraCodegenEngine(
      * when compact/free models omit <file> tags.
      */
     fun recoverSingleFileContent(raw: String): String {
-        var text = raw.trim()
+        var text = ValdevraAutoRepair.stripReasoningTags(raw).trim()
         val fenceRegex = Regex("""```[a-zA-Z0-9_+-]*\r?\n([\s\S]*?)```""")
         val fenced = fenceRegex.find(text)
         if (fenced != null) {
@@ -311,6 +332,101 @@ class ValdevraCodegenEngine(
         text = text.replace(Regex("""\r?\n```$"""), "")
         return text.trimEnd()
     }
+
+    /**
+     * Multi-strategy output recovery tuned for free/small LLMs that may emit <think> tags,
+     * inline `// path/to/File.kt` comments inside fenced blocks, or omit <file> tags completely.
+     */
+    fun recoverMultipleFiles(
+        raw: String,
+        fallbackTargetPath: String? = null
+    ): List<Pair<String, String>> {
+        val cleaned = ValdevraAutoRepair.stripReasoningTags(raw)
+        val found = linkedMapOf<String, String>()
+
+        // 1. Standard <file path="...">...</file> (including truncated trailing block)
+        val openRegex = Regex("""<file\b[^>]*\b(?:path|name)=["']([^"']+)["'][^>]*>""")
+        val closeRegex = Regex("""</file>""")
+        val opens = openRegex.findAll(cleaned).toList()
+        for (idx in opens.indices) {
+            val openMatch = opens[idx]
+            val path = openMatch.groupValues[1].replace('\\', '/').trim().trimStart('/')
+            if (path.isBlank() || path.split('/').any { it == ".." }) continue
+            val start = openMatch.range.last + 1
+            val nextStart = opens.getOrNull(idx + 1)?.range?.first ?: cleaned.length
+            val close = closeRegex.find(cleaned, startIndex = start)
+            val end = if (close != null && close.range.first < nextStart) close.range.first
+            else if (idx == opens.lastIndex) cleaned.length else continue
+            val body = recoverSingleFileContent(cleaned.substring(start, end))
+            if (body.isNotBlank()) found[path] = body
+        }
+        if (found.isNotEmpty()) return found.entries.map { it.key to it.value }
+
+        // 2. Fenced block starting with comment path: ```kotlin\n// app/src/.../File.kt\n...```
+        val commentPathFence = Regex("""```[A-Za-z0-9_+-]*\r?\n(?://|#|--)\s*(?:file:\s*)?([A-Za-z0-9_.\-/]+\.[A-Za-z0-9_]+)\s*\r?\n([\s\S]*?)```""")
+        for (m in commentPathFence.findAll(cleaned)) {
+            val path = m.groupValues[1].replace('\\', '/').trim().trimStart('/')
+            val body = m.groupValues[2].trimEnd()
+            if (path.isNotBlank() && !path.split('/').any { it == ".." } && body.isNotBlank()) {
+                found[path] = body
+            }
+        }
+        if (found.isNotEmpty()) return found.entries.map { it.key to it.value }
+
+        // 3. Single-file fallback when caller requested exactly one file
+        if (!fallbackTargetPath.isNullOrBlank()) {
+            val body = recoverSingleFileContent(cleaned)
+            if (body.isNotBlank()) return listOf(fallbackTargetPath.trim().trimStart('/') to body)
+        }
+        return emptyList()
+    }
+
+    /**
+     * Generates a razor-focused single-file retry directive after a parse miss or truncation.
+     */
+    fun buildRetryDirective(
+        targetPath: String,
+        language: String,
+        failureReason: String
+    ): String = buildString {
+        append("RETRY — Previous response missed or truncated `$targetPath` ($failureReason). ")
+        append("Emit ONLY complete, valid $language code wrapped inside ")
+        append("<file path=\"$targetPath\">...</file>. ")
+        append("No prose, no <think> tags, no markdown fences, no TODOs.")
+    }
+
+    fun repairFile(path: String, content: String): FileRepairOutcome =
+        ValdevraAutoRepair.repairGeneratedFile(path, content)
+
+    fun rankContextFiles(
+        query: String,
+        targetPaths: List<String>,
+        files: Map<String, String>,
+        limit: Int
+    ): List<Pair<String, String>> =
+        ValdevraAutoRepair.rankContextFiles(query, targetPaths, files, limit)
+
+    fun buildCompactRepairPrompt(
+        projectName: String,
+        frameworkDisplayName: String,
+        issues: List<CompactRepairIssue>,
+        files: Map<String, String>,
+        symbolSummary: String = "",
+        usePatchOutput: Boolean = true
+    ): String = ValdevraAutoRepair.buildCompactRepairPrompt(
+        projectName = projectName,
+        frameworkDisplayName = frameworkDisplayName,
+        issues = issues,
+        files = files,
+        symbolSummary = symbolSummary,
+        usePatchOutput = usePatchOutput
+    )
+
+    fun completeAndroidSkeleton(
+        projectName: String,
+        existingFiles: Map<String, String>
+    ): SkeletonCompletionResult =
+        ValdevraAndroidProjectSynthesizer.completeProjectSkeleton(projectName, existingFiles)
 
     /**
      * Returns true for transient provider/rate-limit errors worth retrying briefly with backoff.
@@ -332,7 +448,9 @@ class ValdevraCodegenEngine(
         durationMs: Long,
         parallelBatches: Int,
         qualityScore: Int,
-        gatePassed: Boolean
+        gatePassed: Boolean,
+        autoRepairsApplied: Int = 0,
+        skeletonFilesAdded: Int = 0
     ): CodegenBuildTelemetry {
         val record = CodegenBuildTelemetry(
             projectName = securityPolicy.redactSecrets(projectName.take(80)),
@@ -341,7 +459,9 @@ class ValdevraCodegenEngine(
             durationMs = durationMs.coerceAtLeast(0L),
             parallelBatches = parallelBatches.coerceAtLeast(1),
             qualityScore = qualityScore.coerceIn(0, 100),
-            gatePassed = gatePassed
+            gatePassed = gatePassed,
+            autoRepairsApplied = autoRepairsApplied.coerceAtLeast(0),
+            skeletonFilesAdded = skeletonFilesAdded.coerceAtLeast(0)
         )
         _recentBuilds.update { (listOf(record) + it).take(maxTelemetryRecords) }
         return record
@@ -354,6 +474,8 @@ class ValdevraCodegenEngine(
         return CodegenTelemetrySummary(
             totalBuilds = list.size,
             totalFilesGenerated = list.sumOf { it.filesGenerated },
+            totalAutoRepairs = list.sumOf { it.autoRepairsApplied },
+            totalSkeletonFiles = list.sumOf { it.skeletonFilesAdded },
             averageBuildMs = list.map { it.durationMs }.average().toLong(),
             lastTier = last.tier.label,
             lastQualityScore = last.qualityScore,
@@ -368,6 +490,7 @@ class ValdevraCodegenEngine(
             appendLine("- **Builds tracked:** ${summary.totalBuilds} · **Files generated:** ${summary.totalFilesGenerated}")
             if (summary.totalBuilds > 0) {
                 appendLine("- **Avg build time:** ${summary.averageBuildMs}ms · **Last tier:** ${summary.lastTier}")
+                appendLine("- **Zero-token acceleration:** ${summary.totalAutoRepairs} auto-repair(s) · ${summary.totalSkeletonFiles} Android skeleton file(s)")
                 appendLine("- **Last quality score:** ${summary.lastQualityScore ?: "N/A"}/100 · **Gate passed:** ${summary.lastGatePassed ?: "N/A"}")
             } else {
                 appendLine("- _No autonomous builds recorded in this session yet._")

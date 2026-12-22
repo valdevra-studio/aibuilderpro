@@ -80,6 +80,7 @@ fun AiEditorAssistSheet(
     settingsPrefs: SettingsPreferences,
     frameworkName: String = "",
     projectSymbolsSummary: String = "",
+    projectId: String? = null,
     onApplyCode: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -145,7 +146,9 @@ fun AiEditorAssistSheet(
                         prompt = fullPrompt,
                         systemInstruction = "You are a senior software engineer inside AIBuilder Pro's Code Editor. Produce clean, complete, production-ready code without placeholders.",
                         modelId = settings.activeModelId,
-                        temperature = 0.2
+                        temperature = 0.2,
+                        taskTag = "editor_assist",
+                        projectId = projectId
                     ),
                     profile = settings.resourceProfile,
                     autoFallback = settings.autoFallbackEnabled
@@ -153,12 +156,12 @@ fun AiEditorAssistSheet(
                     when (evt) {
                         is AiStreamEvent.Delta -> {
                             acc.append(evt.text)
-                            rawOutput = acc.toString()
+                            rawOutput = com.valdevra.sdk.codegen.ValdevraAutoRepair.stripReasoningTags(acc.toString())
                         }
                         is AiStreamEvent.Completed -> {
-                            val finalText = evt.fullText.ifBlank { acc.toString() }
-                            rawOutput = finalText
-                            extractedCode = extractGeneratedCode(finalText, currentContent)
+                            val finalRaw = evt.fullText.ifBlank { acc.toString() }
+                            rawOutput = com.valdevra.sdk.codegen.ValdevraAutoRepair.stripReasoningTags(finalRaw)
+                            extractedCode = extractGeneratedCode(finalRaw, currentContent, filePath)
                         }
                     }
                 }
@@ -370,25 +373,33 @@ fun AiEditorAssistSheet(
     }
 }
 
-internal fun extractGeneratedCode(text: String, originalContent: String = ""): String? {
-    val patchBlocks = ProjectScaffolder.parsePatchBlocks(text)
+internal fun extractGeneratedCode(
+    text: String,
+    originalContent: String = "",
+    targetPath: String = ""
+): String? {
+    val cleaned = com.valdevra.sdk.codegen.ValdevraAutoRepair.stripReasoningTags(text)
+    val patchBlocks = ProjectScaffolder.parsePatchBlocks(cleaned)
     if (patchBlocks.isNotEmpty() && originalContent.isNotEmpty()) {
         val (patched, applied) = ProjectScaffolder.applyPatchHunks(originalContent, patchBlocks)
         if (applied > 0 && patched != originalContent) {
-            return patched
+            return if (targetPath.isNotBlank()) {
+                com.valdevra.sdk.codegen.ValdevraAutoRepair.repairGeneratedFile(targetPath, patched).content
+            } else patched
         }
     }
-    val xmlBlocks = ProjectScaffolder.parseFileBlocks(text)
-    if (xmlBlocks.isNotEmpty()) {
-        return xmlBlocks.first().second
-    }
-    val fenceRegex = Regex("""```[A-Za-z0-9_+-]*\r?\n([\s\S]*?)```""")
-    val match = fenceRegex.find(text)
-    if (match != null) {
-        return match.groupValues[1].trimEnd()
-    }
-    val unclosedFence = Regex("""```[A-Za-z0-9_+-]*\r?\n([\s\S]+)$""").find(text)
-    return unclosedFence?.groupValues?.getOrNull(1)?.trimEnd()
+    val xmlBlocks = ProjectScaffolder.parseFileBlocks(cleaned)
+    val candidate = when {
+        xmlBlocks.isNotEmpty() -> xmlBlocks.first().second
+        else -> {
+            val fenceRegex = Regex("""```[A-Za-z0-9_+-]*\r?\n([\s\S]*?)```""")
+            fenceRegex.find(cleaned)?.groupValues?.get(1)?.trimEnd()
+                ?: Regex("""```[A-Za-z0-9_+-]*\r?\n([\s\S]+)$""").find(cleaned)?.groupValues?.getOrNull(1)?.trimEnd()
+        }
+    } ?: return null
+    return if (targetPath.isNotBlank() && candidate.isNotBlank()) {
+        com.valdevra.sdk.codegen.ValdevraAutoRepair.repairGeneratedFile(targetPath, candidate).content
+    } else candidate
 }
 
 internal fun computeLineDiff(original: String, updated: String): List<AssistDiffLine> {

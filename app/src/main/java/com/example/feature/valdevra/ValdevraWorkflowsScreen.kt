@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -129,7 +130,7 @@ fun ValdevraWorkflowsScreen(
     val hasErrors = validationIssues.any { it.level == ValidationLevel.ERROR }
 
     Scaffold(
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        contentWindowInsets = WindowInsets.navigationBars,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
@@ -234,6 +235,7 @@ fun ValdevraWorkflowsScreen(
                             onClick = {
                                 selectedWfId = wf.id
                                 lastReport = null
+                                valdevra.workflowEngine.resetNodeStatuses()
                             },
                             label = { Text(wf.name) }
                         )
@@ -290,6 +292,7 @@ fun ValdevraWorkflowsScreen(
                         }
                         OutlinedButton(
                             onClick = { showAddNodeDialog = true },
+                            enabled = !wf.isBuiltIn,
                             modifier = Modifier.testTag("workflow_add_node_button")
                         ) {
                             Icon(Icons.Rounded.Add, contentDescription = null)
@@ -298,6 +301,7 @@ fun ValdevraWorkflowsScreen(
                         }
                         IconButton(
                             onClick = { showAddEdgeDialog = true },
+                            enabled = !wf.isBuiltIn,
                             modifier = Modifier.testTag("workflow_add_edge_button")
                         ) {
                             Icon(Icons.Rounded.Link, contentDescription = "Connect nodes")
@@ -306,10 +310,20 @@ fun ValdevraWorkflowsScreen(
                             onClick = {
                                 approvedNodeIds = emptySet()
                                 lastReport = null
-                            }
+                                valdevra.workflowEngine.resetNodeStatuses()
+                            },
+                            modifier = Modifier.testTag("workflow_reset_button")
                         ) {
                             Icon(Icons.Rounded.Refresh, contentDescription = "Reset workflow run")
                         }
+                    }
+                    if (wf.isBuiltIn) {
+                        Spacer(Modifier.height(4.dp))
+                        Text(
+                            "Built-in template · tap Clone in the top bar to add or remove nodes.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
 

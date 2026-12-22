@@ -782,6 +782,10 @@ class ExampleRobolectricTest {
             }
         }
         assertFalse(disabled.dynamicFrameworkTemplatesEnabled)
+        composeTestRule.waitUntil(timeoutMillis = 3_000) {
+            composeTestRule.onAllNodes(hasTestTag("dynamic_framework_templates_switch") and androidx.compose.ui.test.isOff())
+                .fetchSemanticsNodes().isNotEmpty()
+        }
 
         composeTestRule.onNodeWithTag("dynamic_framework_templates_switch").performClick()
         val reenabled = runBlocking(kotlinx.coroutines.Dispatchers.IO) {

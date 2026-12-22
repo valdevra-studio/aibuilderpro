@@ -7,6 +7,7 @@ import com.valdevra.sdk.core.ValdevraResult
 import com.valdevra.sdk.core.ValdevraSecurityPolicy
 import com.valdevra.sdk.observability.TraceEventKind
 import com.valdevra.sdk.observability.ValdevraObservability
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
@@ -310,8 +311,16 @@ class ValdevraOrchestrator(
         val failedIds = mutableSetOf<String>()
         var totalTokens = 0
         val spentTokensCounter = AtomicInteger(0)
+        val hitBudget = AtomicBoolean(false)
         var budgetExceeded = false
         var abortReason: String? = null
+
+        suspend fun updateTaskStatus(taskId: String, status: OrchestrationTaskStatus) {
+            msgMutex.withLock {
+                statusMap[taskId] = status
+                _activeStatuses.value = statusMap.toMap()
+            }
+        }
 
         while (remaining.isNotEmpty()) {
             if (budgetExceeded || (config.failFast && failedIds.isNotEmpty())) {
@@ -397,8 +406,7 @@ class ValdevraOrchestrator(
                                     "No active agent matches capabilities: ${task.requiredCapabilities.joinToString { it.displayName }}"
                                 )
 
-                            statusMap[task.id] = OrchestrationTaskStatus.RUNNING
-                            _activeStatuses.value = statusMap.toMap()
+                            updateTaskStatus(task.id, OrchestrationTaskStatus.RUNNING)
 
                             val renderedPrompt = task.prompt.replace(Regex("""\{\{(\w+)\}\}""")) { m ->
                                 summariesByTask[m.groupValues[1]]?.take(600).orEmpty()
@@ -421,6 +429,7 @@ class ValdevraOrchestrator(
 
                             while (attempts < maxAttempts) {
                                 if (spentTokensCounter.get() >= config.totalTokenBudget) {
+                                    hitBudget.set(true)
                                     lastError = "Skipped: token budget reached (${spentTokensCounter.get()} / ${config.totalTokenBudget})"
                                     break
                                 }
@@ -495,7 +504,7 @@ class ValdevraOrchestrator(
                     failedIds.add(outcome.taskId)
                 }
             }
-            if (totalTokens > config.totalTokenBudget) {
+            if (totalTokens > config.totalTokenBudget || hitBudget.get()) {
                 budgetExceeded = true
                 abortReason = "Token budget exceeded ($totalTokens / ${config.totalTokenBudget})"
             }

@@ -13,6 +13,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -124,7 +125,7 @@ fun ValdevraEcosystemScreen(
     val templates = remember { valdevra.listTemplates() }
 
     Scaffold(
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        contentWindowInsets = WindowInsets.navigationBars,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
@@ -177,11 +178,17 @@ fun ValdevraEcosystemScreen(
                 1 -> MemoryTab(
                     entries = memoryEntries,
                     activeProjectId = activeProjectId,
-                    onAdd = { memScope, key, content ->
+                    onAdd = { memScope, key, content, onResult ->
                         scope.launch {
                             when (val res = valdevra.memoryStore.remember(memScope, activeProjectId ?: "global", key, content, "user")) {
-                                is ValdevraResult.Success -> snackbarHostState.showSnackbar("Saved memory '${res.value.key}'")
-                                is ValdevraResult.Failure -> snackbarHostState.showSnackbar(res.message)
+                                is ValdevraResult.Success -> {
+                                    snackbarHostState.showSnackbar("Saved memory '${res.value.key}'")
+                                    onResult(true)
+                                }
+                                is ValdevraResult.Failure -> {
+                                    snackbarHostState.showSnackbar(res.message)
+                                    onResult(false)
+                                }
                             }
                         }
                     },
@@ -369,7 +376,7 @@ private fun PluginsTab(
 private fun MemoryTab(
     entries: List<com.valdevra.sdk.memory.ValdevraMemoryEntry>,
     activeProjectId: String?,
-    onAdd: (MemoryScope, String, String) -> Unit,
+    onAdd: (MemoryScope, String, String, (Boolean) -> Unit) -> Unit,
     onDelete: (String) -> Unit,
     onPrune: () -> Unit,
     onExport: () -> Unit
@@ -425,10 +432,14 @@ private fun MemoryTab(
                     )
                     Button(
                         onClick = {
-                            onAdd(selectedScope, keyInput, contentInput)
-                            keyInput = ""
-                            contentInput = ""
+                            onAdd(selectedScope, keyInput, contentInput) { saved ->
+                                if (saved) {
+                                    keyInput = ""
+                                    contentInput = ""
+                                }
+                            }
                         },
+                        enabled = keyInput.isNotBlank() && contentInput.isNotBlank(),
                         modifier = Modifier.fillMaxWidth().testTag("memory_save_button")
                     ) { Text("Save Memory") }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {

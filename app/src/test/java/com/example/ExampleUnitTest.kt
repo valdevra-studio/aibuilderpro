@@ -2,6 +2,7 @@ package com.example
 
 import com.example.core.agent.ProjectScaffolder
 import com.example.core.common.FrameworkType
+import com.example.core.database.ApiEndpointEntity
 import com.example.core.database.EnvVariableEntity
 import com.example.core.storage.IndexedSymbol
 import com.example.feature.apimanager.ApiRequestEngine
@@ -10,6 +11,7 @@ import com.example.feature.codeeditor.CodeSyntaxEngine
 import com.example.feature.codeeditor.computeLineDiff
 import com.example.feature.codeeditor.extractGeneratedCode
 import com.example.feature.preview.WebPreviewBundler
+import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotNull
@@ -219,5 +221,24 @@ class ExampleUnitTest {
         val (_, androidCi) = ProjectScaffolder.ciWorkflowFile(FrameworkType.KOTLIN_COMPOSE, "DemoApp")
         assertTrue(androidCi.contains("java-version: '21'"))
         assertFalse(androidCi.contains("java-version: '17'"))
+    }
+
+    @Test
+    fun `api request engine fails fast when bearer auth references unresolved env var`() = runBlocking {
+        val ep = ApiEndpointEntity(
+            id = "ep_1",
+            projectId = "p1",
+            name = "Protected Endpoint",
+            method = "GET",
+            url = "https://api.example.com/profile",
+            authType = "Bearer",
+            authValue = "{{MISSING_TOKEN}}",
+            environment = "Production"
+        )
+        val result = ApiRequestEngine.execute(ep, emptyList())
+        assertEquals(0, result.updatedEndpoint.lastStatusCode)
+        val body = result.updatedEndpoint.lastResponseBody.orEmpty()
+        assertTrue(body.contains("Missing environment variable(s)"))
+        assertTrue(body.contains("{{MISSING_TOKEN}}"))
     }
 }

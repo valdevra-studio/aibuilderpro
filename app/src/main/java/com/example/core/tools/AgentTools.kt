@@ -38,6 +38,18 @@ class AgentToolExecutor(
     private val analyzer: StaticAnalyzer,
     private val indexer: ProjectIndexer
 ) {
+    @Volatile
+    private var valdevra: com.valdevra.sdk.Valdevra? = null
+
+    fun attachValdevra(sdk: com.valdevra.sdk.Valdevra) {
+        valdevra = sdk
+    }
+
+    private fun validatePathIfSdkAttached(path: String): String? {
+        val check = valdevra?.safePatchEngine?.validatePath(path)
+        return if (check is com.valdevra.sdk.core.ValdevraResult.Failure) check.message else null
+    }
+
     suspend fun execute(
         projectId: String,
         toolName: String,
@@ -64,8 +76,26 @@ class AgentToolExecutor(
 
                 "write_file", "create_file", "update_file" -> {
                     val path = args.getString("path")
-                    val content = args.getString("content")
+                    validatePathIfSdkAttached(path)?.let { blocked ->
+                        repository.logAudit(projectId, toolName, path, blocked, "DENIED")
+                        return ToolExecutionResult.Error(blocked)
+                    }
+                    val rawContent = args.getString("content")
+                    val repaired = valdevra?.autoRepairFileContent(path, rawContent)
+                    val content = repaired?.content?.takeIf { it.isNotBlank() } ?: rawContent
                     val outcome = storage.writeFile(projectId, path, content, saveHistorySnapshot = true)
+                    valdevra?.artifactRegistry?.registerContent(
+                        projectId = projectId,
+                        path = path,
+                        kind = if (path.contains("/test/", ignoreCase = true) || path.endsWith("Test.kt", true)) {
+                            com.valdevra.sdk.artifacts.ArtifactKind.TEST
+                        } else {
+                            com.valdevra.sdk.artifacts.ArtifactKind.SOURCE
+                        },
+                        content = content,
+                        origin = "AgentToolExecutor/$toolName",
+                        summary = if (repaired?.wasRepaired == true) "Auto-repaired: ${repaired.appliedFixes.joinToString()}" else "Written by tool"
+                    )
                     val verb = if (outcome.created) "Created" else "Updated"
                     repository.logAudit(projectId, toolName, path, "$verb (${outcome.charsWritten} chars)", "OK")
                     ToolExecutionResult.Ok("$verb $path (${outcome.charsWritten} chars)")
@@ -73,6 +103,10 @@ class AgentToolExecutor(
 
                 "delete_file" -> {
                     val path = args.getString("path")
+                    validatePathIfSdkAttached(path)?.let { blocked ->
+                        repository.logAudit(projectId, toolName, path, blocked, "DENIED")
+                        return ToolExecutionResult.Error(blocked)
+                    }
                     if (requireApprovalForDestructive) {
                         val oldContent = storage.readFile(projectId, path, maxChars = 1200)
                         repository.logAudit(projectId, toolName, path, "Awaiting user approval", "PENDING")
@@ -93,6 +127,12 @@ class AgentToolExecutor(
                 "rename_file", "move_file" -> {
                     val oldPath = args.getString("oldPath")
                     val newPath = args.getString("newPath")
+                    validatePathIfSdkAttached(oldPath)?.let { blocked ->
+                        return ToolExecutionResult.Error(blocked)
+                    }
+                    validatePathIfSdkAttached(newPath)?.let { blocked ->
+                        return ToolExecutionResult.Error(blocked)
+                    }
                     val ok = storage.renameOrMove(projectId, oldPath, newPath)
                     repository.logAudit(projectId, toolName, "$oldPath -> $newPath", "Moved=$ok", if (ok) "OK" else "ERROR")
                     if (ok) ToolExecutionResult.Ok("Moved $oldPath to $newPath")
@@ -113,11 +153,33 @@ class AgentToolExecutor(
                     val path = args.getString("path")
                     val target = args.getString("target")
                     val replacement = args.getString("replacement")
+                    val allowMultiple = args.optBoolean("allowMultiple", false)
+                    val sdk = valdevra
+                    if (sdk != null) {
+                        val res = sdk.applySafePatch(
+                            projectId = projectId,
+                            relativePath = path,
+                            targetSnippet = target,
+                            replacementSnippet = replacement,
+                            allowMultiple = allowMultiple,
+                            description = "Applied via $toolName"
+                        )
+                        return when (res) {
+                            is com.valdevra.sdk.core.ValdevraResult.Success -> {
+                                repository.logAudit(projectId, toolName, path, "Applied safe patch", "OK")
+                                ToolExecutionResult.Ok("Patched $path (+${res.value.snapshot.linesAdded}/-${res.value.snapshot.linesRemoved})")
+                            }
+                            is com.valdevra.sdk.core.ValdevraResult.Failure -> {
+                                repository.logAudit(projectId, toolName, path, res.message, "ERROR")
+                                ToolExecutionResult.Error(res.message)
+                            }
+                        }
+                    }
                     val current = storage.readFile(projectId, path)
                     if (target !in current) {
                         return ToolExecutionResult.Error("Target snippet not found in $path")
                     }
-                    val updated = current.replaceFirst(target, replacement)
+                    val updated = if (allowMultiple) current.replace(target, replacement) else current.replaceFirst(target, replacement)
                     storage.writeFile(projectId, path, updated, saveHistorySnapshot = true)
                     repository.logAudit(projectId, toolName, path, "Applied patch", "OK")
                     ToolExecutionResult.Ok("Patched $path")
@@ -131,6 +193,28 @@ class AgentToolExecutor(
                     ToolExecutionResult.Ok(
                         summary = "Static check: $errors errors, $warnings warnings",
                         payload = diags.joinToString("\n") { "${it.severity.name}: ${it.filePath}:${it.line} - ${it.message}" }
+                    )
+                }
+
+                "security_audit" -> {
+                    val files = storage.listSourcePaths(projectId).take(120).associateWith {
+                        storage.readFile(projectId, it, maxChars = 40_000)
+                    }
+                    val report = com.valdevra.sdk.security.ValdevraSecurityAuditor.auditFiles(files)
+                    repository.logAudit(projectId, toolName, "/", "${report.findings.size} findings (passed=${report.passed})", "OK")
+                    ToolExecutionResult.Ok(
+                        summary = "Security audit: ${if (report.passed) "PASSED" else "ISSUES FOUND"} (${report.criticalCount} critical, ${report.highCount} high)",
+                        payload = report.findings.take(40).joinToString("\n") { "[${it.severity}] ${it.filePath}:${it.line} — ${it.message}" }
+                    )
+                }
+
+                "quality_gate" -> {
+                    val sdk = valdevra ?: return ToolExecutionResult.Error("Valdevra SDK not attached for quality_gate")
+                    val report = sdk.runQualityGate(projectId)
+                    repository.logAudit(projectId, toolName, "/", "${report.passedCount}/${report.checks.size} checks passed", "OK")
+                    ToolExecutionResult.Ok(
+                        summary = "Quality Gate: ${if (report.gatePassed) "PASSED" else "FAILED"} (${report.passedCount}/${report.checks.size})",
+                        payload = report.toMarkdown()
                     )
                 }
 

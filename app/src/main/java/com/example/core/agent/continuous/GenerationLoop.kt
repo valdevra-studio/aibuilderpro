@@ -19,6 +19,7 @@ import com.example.core.storage.ProjectIndexer
 import com.example.core.storage.StaticAnalyzer
 import com.example.core.storage.WorkspaceStorage
 import com.valdevra.sdk.Valdevra
+import com.valdevra.sdk.artifacts.ArtifactKind
 import com.valdevra.sdk.core.ValdevraResult
 import com.valdevra.sdk.hooks.LifecycleEventType
 import kotlinx.coroutines.CancellationException
@@ -196,7 +197,8 @@ class EngineGenerationWorkDelegate(
                 temperature = execProfile?.planTemperature ?: 0.15,
                 maxTokens = execProfile?.planMaxTokens ?: if (provider.isOffline) 1024 else 3072,
                 freshContext = execProfile?.useFreshOfflineContext ?: provider.isOffline,
-                taskTag = "continuous_plan"
+                taskTag = "continuous_plan",
+                projectId = existingProject?.id
             ),
             onDelta = onDelta
         )
@@ -313,8 +315,15 @@ class EngineGenerationWorkDelegate(
                 append(symbolSummary).append("\n")
             }
             if (existingBundle != null && existingBundle.selectedFiles.isNotEmpty()) {
+                val maxItems = if (provider.isOffline) 3 else 5
+                val ranked = valdevra?.codegen?.rankContextFiles(
+                    query = "${task.title} ${task.purpose}",
+                    targetPaths = listOf(task.targetPath),
+                    files = existingBundle.selectedFiles.toMap(),
+                    limit = maxItems
+                ) ?: existingBundle.selectedFiles.take(maxItems)
                 append("\nRelevant Existing Context Files:\n")
-                existingBundle.selectedFiles.take(if (provider.isOffline) 3 else 5).forEach { (p, body) ->
+                ranked.forEach { (p, body) ->
                     append("--- $p ---\n").append(body.take(snippetBudget)).append("\n\n")
                 }
             }
@@ -360,12 +369,15 @@ class EngineGenerationWorkDelegate(
                 temperature = execProfile?.codeTemperature ?: 0.25,
                 maxTokens = execProfile?.maxOutputTokens ?: if (provider.isOffline) 2048 else 6144,
                 freshContext = execProfile?.useFreshOfflineContext ?: provider.isOffline,
-                taskTag = "continuous_task"
+                taskTag = "continuous_task",
+                projectId = session.projectId.ifBlank { null }
             ),
             onDelta = onDelta
         )
 
-        val parsedFiles = ProjectScaffolder.parseFileBlocks(raw)
+        val parsedFiles = ProjectScaffolder.parseFileBlocks(raw).ifEmpty {
+            valdevra?.codegen?.recoverMultipleFiles(raw, fallbackTargetPath = null).orEmpty()
+        }
         val parsedPatches = ProjectScaffolder.parsePatchBlocks(raw)
         val parsedDeletes = ProjectScaffolder.parseDeletePaths(raw)
 
@@ -373,17 +385,21 @@ class EngineGenerationWorkDelegate(
         parsedFiles.forEach { (path, content) ->
             val pathCheck = valdevra?.safePatchEngine?.validatePath(path)
             if (pathCheck !is ValdevraResult.Failure) {
-                mutations.add(ProposedFileMutation(path, ProCodeQualityValidator.sanitizeGeneratedFile(path, content), isPatch = false))
+                val sanitized = ProCodeQualityValidator.sanitizeGeneratedFile(path, content)
+                val repaired = valdevra?.autoRepairFileContent(path, sanitized)?.content?.takeIf { it.isNotBlank() } ?: sanitized
+                mutations.add(ProposedFileMutation(path, repaired, isPatch = false))
             }
         }
         if (mutations.isEmpty() && parsedPatches.isEmpty() && raw.isNotBlank() && !task.targetPath.startsWith("__")) {
             val recovered = valdevra?.codegen?.recoverSingleFileContent(raw) ?: raw.trim()
             val pathCheck = valdevra?.safePatchEngine?.validatePath(task.targetPath)
             if (recovered.isNotBlank() && pathCheck !is ValdevraResult.Failure) {
+                val sanitized = ProCodeQualityValidator.sanitizeGeneratedFile(task.targetPath, recovered)
+                val repaired = valdevra?.autoRepairFileContent(task.targetPath, sanitized)?.content?.takeIf { it.isNotBlank() } ?: sanitized
                 mutations.add(
                     ProposedFileMutation(
                         path = task.targetPath,
-                        content = ProCodeQualityValidator.sanitizeGeneratedFile(task.targetPath, recovered),
+                        content = repaired,
                         isPatch = false
                     )
                 )
@@ -399,19 +415,42 @@ class EngineGenerationWorkDelegate(
                 if (base.isNotEmpty()) {
                     val (updated, applied) = ProjectScaffolder.applyPatchHunks(base, hunks)
                     if (applied > 0) {
-                        mutations.add(ProposedFileMutation(p, updated, isPatch = true))
+                        val repaired = valdevra?.autoRepairFileContent(p, updated)?.content?.takeIf { it.isNotBlank() } ?: updated
+                        mutations.add(ProposedFileMutation(p, repaired, isPatch = true))
                     }
                 }
             }
         }
         if (mutations.isEmpty() && raw.isNotBlank() && task.targetPath.isNotBlank() && !task.targetPath.startsWith("__")) {
-            mutations.add(
-                ProposedFileMutation(
-                    path = task.targetPath,
-                    content = ProCodeQualityValidator.sanitizeGeneratedFile(task.targetPath, raw),
-                    isPatch = false
+            val pathCheck = valdevra?.safePatchEngine?.validatePath(task.targetPath)
+            if (pathCheck !is ValdevraResult.Failure) {
+                val sanitized = ProCodeQualityValidator.sanitizeGeneratedFile(task.targetPath, raw)
+                val repaired = valdevra?.autoRepairFileContent(task.targetPath, sanitized)?.content?.takeIf { it.isNotBlank() } ?: sanitized
+                mutations.add(
+                    ProposedFileMutation(
+                        path = task.targetPath,
+                        content = repaired,
+                        isPatch = false
+                    )
                 )
-            )
+            }
+        }
+
+        if (session.projectId.isNotBlank() && valdevra != null) {
+            mutations.forEach { mut ->
+                valdevra.artifactRegistry.registerContent(
+                    projectId = session.projectId,
+                    path = mut.path,
+                    kind = if (mut.path.contains("/test/", ignoreCase = true) || mut.path.endsWith("Test.kt", true)) {
+                        ArtifactKind.TEST
+                    } else {
+                        ArtifactKind.SOURCE
+                    },
+                    content = mut.content,
+                    origin = "ContinuousGeneration/${task.assignedAgent.displayName}",
+                    summary = if (mut.isPatch) "Patched by continuous loop" else "Generated by continuous loop"
+                )
+            }
         }
 
         TaskRunOutput(
@@ -436,6 +475,14 @@ class EngineGenerationWorkDelegate(
                 integrationPassed = false,
                 testSummary = "Workspace not initialized"
             )
+        }
+        if (framework == FrameworkType.KOTLIN_COMPOSE && valdevra != null) {
+            runCatching {
+                valdevra.completeAndroidProjectSkeleton(
+                    projectId = session.projectId,
+                    projectName = session.projectName.ifBlank { "AndroidApp" }
+                )
+            }
         }
         var (diagnostics, quality) = builderEngine.runCombinedDiagnostics(session.projectId, framework)
         if (builderEngine.applyDeterministicAutoFixes(session.sessionId, session.projectId, framework, diagnostics).isNotEmpty()) {
@@ -463,6 +510,22 @@ class EngineGenerationWorkDelegate(
             }
             addAll(trivialTests)
         }
+
+        val sdkGate = valdevra?.let { sdk ->
+            runCatching { sdk.runQualityGate(session.projectId) }.getOrNull()
+        }
+        valdevra?.eventBus?.emit(
+            type = if (errors.isEmpty() && (sdkGate?.gatePassed != false)) {
+                LifecycleEventType.BUILD_COMPLETED
+            } else {
+                LifecycleEventType.BUILD_FAILED
+            },
+            subject = session.projectName.ifBlank { session.projectId },
+            detail = "Continuous validation: ${quality.score}/100, ${errors.size} error(s)" +
+                (sdkGate?.let { ", Gate ${it.passedCount}/${it.checks.size}" } ?: ""),
+            projectId = session.projectId,
+            success = errors.isEmpty() && (sdkGate?.gatePassed != false)
+        )
 
         ValidationPhaseOutput(
             diagnostics = diagnostics,
@@ -492,6 +555,10 @@ class EngineGenerationWorkDelegate(
                     onDelta(evt.text)
                 }
                 is AiStreamEvent.Completed -> {
+                    if (sb.isEmpty() && evt.fullText.isNotEmpty()) {
+                        sb.append(evt.fullText)
+                        onDelta(evt.fullText)
+                    }
                     tokens += evt.promptTokens + evt.completionTokens
                 }
             }

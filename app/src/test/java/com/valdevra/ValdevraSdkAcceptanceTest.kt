@@ -1,6 +1,7 @@
 package com.valdevra
 
 import android.content.Context
+import androidx.compose.ui.test.assert
 import androidx.compose.ui.test.assertIsDisplayed
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.hasText
@@ -1710,6 +1711,856 @@ class ValdevraSdkAcceptanceTest {
         val diagBundle = sdk.exportDiagnosticsBundleMarkdown(projectId = "proj_demo")
         assertTrue(diagBundle.contains("Valdevra Fast Codegen Engine"))
         assertTrue(diagBundle.contains("Provider Health"))
+    }
+
+    @Test
+    fun workflowEngine_resetNodeStatuses_and_builtInWorkflowsDisableDirectEdit() {
+        runBlocking {
+            valdevra.ensureHydrated()
+            val builtIn = valdevra.workflowEngine.workflows.value.first { it.isBuiltIn }
+            valdevra.workflowEngine.execute(builtIn, mapOf("objective" to "Smoke check")) { _, _ ->
+                ValdevraResult.Success("ok")
+            }
+            assertTrue(valdevra.workflowEngine.activeNodeStatuses.value.isNotEmpty())
+
+            valdevra.workflowEngine.resetNodeStatuses()
+            assertTrue(valdevra.workflowEngine.activeNodeStatuses.value.isEmpty())
+        }
+
+        composeRule.setContent {
+            AppBuilderTheme {
+                ValdevraWorkflowsScreen(
+                    valdevra = valdevra,
+                    activeProjectId = null,
+                    onBack = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("workflow_add_node_button").assert(androidx.compose.ui.test.isNotEnabled())
+        composeRule.onNodeWithTag("workflow_add_edge_button").assert(androidx.compose.ui.test.isNotEnabled())
+        composeRule.onNodeWithTag("workflows_clone_button").assert(androidx.compose.ui.test.isEnabled())
+    }
+
+    @Test
+    fun ecosystemMemoryTab_disablesBlankSave_and_preservesInputOnRejectedSecret() {
+        composeRule.setContent {
+            AppBuilderTheme {
+                ValdevraEcosystemScreen(
+                    valdevra = valdevra,
+                    activeProjectId = null,
+                    usageMetricsFlow = emptyFlow(),
+                    remoteBuildUrlFlow = kotlinx.coroutines.flow.flowOf(""),
+                    onOpenScaffoldedProject = {},
+                    onBack = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("eco_tab_memory").performClick()
+        composeRule.waitForIdle()
+
+        composeRule.onNodeWithTag("memory_save_button").assert(androidx.compose.ui.test.isNotEnabled())
+        composeRule.onNodeWithTag("memory_key_input").performTextInput("bad_key")
+        composeRule.onNodeWithTag("memory_content_input").performTextInput("sk-1234567890abcdefghijklmnop")
+        composeRule.onNodeWithTag("memory_save_button").assert(androidx.compose.ui.test.isEnabled()).performClick()
+        composeRule.waitForIdle()
+
+        // Rejected secret must remain visible for correction instead of being wiped
+        composeRule.onNodeWithTag("memory_key_input").assert(hasText("bad_key", substring = true))
+        val saved = runBlocking { valdevra.memoryStore.entries.first() }
+        assertTrue(saved.none { it.key == "bad_key" })
+    }
+
+    @Test
+    fun orchestrator_exactTokenBudgetHit_setsBudgetExceededFlag() = runBlocking {
+        valdevra.ensureHydrated()
+        val tasks = listOf(
+            OrchestrationTask(
+                id = "t1",
+                title = "First Task",
+                prompt = "Step 1",
+                requiredCapabilities = setOf(AgentCapability.KOTLIN)
+            ),
+            OrchestrationTask(
+                id = "t2",
+                title = "Second Task",
+                prompt = "Step 2",
+                dependsOnTaskIds = setOf("t1"),
+                requiredCapabilities = setOf(AgentCapability.KOTLIN)
+            )
+        )
+        val report = valdevra.orchestrator.execute(
+            objective = "Budget check",
+            tasks = tasks,
+            config = OrchestrationConfig(totalTokenBudget = 500)
+        ) { _, task, _ ->
+            ValdevraResult.Success("Done ${task.id}" to 500)
+        }
+
+        assertFalse(report.succeeded)
+        assertTrue(report.budgetExceeded)
+        assertTrue(report.failureReason?.contains("budget", ignoreCase = true) == true)
+    }
+
+    @Test
+    fun memoryStore_blankOwnerId_updatesExistingGlobalEntryInsteadOfDuplicating() = runBlocking {
+        val first = valdevra.memoryStore.remember(
+            scope = MemoryScope.PREFERENCE,
+            ownerId = "",
+            key = "code_style",
+            content = "Use concise Kotlin"
+        )
+        val second = valdevra.memoryStore.remember(
+            scope = MemoryScope.PREFERENCE,
+            ownerId = "   ",
+            key = "code_style",
+            content = "Use idiomatic Kotlin + Compose"
+        )
+        assertTrue(first is ValdevraResult.Success)
+        assertTrue(second is ValdevraResult.Success)
+        val all = valdevra.memoryStore.entries.first().filter { it.key == "code_style" }
+        assertEquals(1, all.size)
+        assertEquals("global", all.first().ownerId)
+        assertEquals("Use idiomatic Kotlin + Compose", all.first().content)
+    }
+
+    @Test
+    fun securityAuditor_multipleSecretsOnSameLine_produceUniqueFindingIds() {
+        val report = ValdevraSecurityAuditor.auditFiles(
+            mapOf(
+                "Config.kt" to """val h = "Bearer eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9" // sk-1234567890abcdefghij"""
+            )
+        )
+        assertTrue("Expected at least 2 findings on the same line", report.findings.size >= 2)
+        assertEquals(
+            "Finding IDs must be unique for LazyColumn keys",
+            report.findings.size,
+            report.findings.map { it.id }.toSet().size
+        )
+    }
+
+    @Test
+    fun codegenEngine_classifiesCompactAndFreeModels_stripsThinkTags_andRecoversMultipleFiles() {
+        val codegen = com.valdevra.sdk.codegen.ValdevraCodegenEngine()
+
+        assertEquals(
+            com.valdevra.sdk.codegen.GenerationTier.OFFLINE_SMALL,
+            codegen.classifyTier("litert_offline", "gemma-3n-e4b.litertlm", isOffline = true, isLowEndDevice = false)
+        )
+        assertEquals(
+            com.valdevra.sdk.codegen.GenerationTier.FREE_OR_FAST_CLOUD,
+            codegen.classifyTier("openai", "qwen3-4b-instruct", isOffline = false, isLowEndDevice = false)
+        )
+        assertEquals(
+            com.valdevra.sdk.codegen.GenerationTier.FREE_OR_FAST_CLOUD,
+            codegen.classifyTier("groq", "llama-3.2-3b-preview", isOffline = false, isLowEndDevice = false)
+        )
+        assertEquals(
+            com.valdevra.sdk.codegen.GenerationTier.FREE_OR_FAST_CLOUD,
+            codegen.classifyTier("openrouter", "deepseek/deepseek-r1-distill-llama-70b:free", isOffline = false, isLowEndDevice = false)
+        )
+        assertEquals(
+            com.valdevra.sdk.codegen.GenerationTier.FREE_OR_FAST_CLOUD,
+            codegen.classifyTier("gemini_api", "gemini-2.0-flash", isOffline = false, isLowEndDevice = false)
+        )
+
+        val groqProfile = codegen.profileFor("groq", "llama-3.3-70b-versatile", isOffline = false, isLowEndDevice = false)
+        assertTrue(groqProfile.minRequestSpacingMs >= 200L)
+        assertTrue(groqProfile.useCompactRepairWindow)
+
+        // <think> stripping in JSON and single-file recovery
+        val jsonOut = codegen.extractJsonObject(
+            "<think>Planning the app carefully...</think>\n```json\n{\"projectName\":\"QuickNotes\",\"files\":[]}\n```"
+        )
+        assertEquals("""{"projectName":"QuickNotes","files":[]}""", jsonOut)
+
+        val singleOut = codegen.recoverSingleFileContent(
+            "<think>I will write a helper</think>\nSure! Here is your code:\n```kotlin\npackage com.demo\nfun hi() = 1\n```"
+        )
+        assertEquals("package com.demo\nfun hi() = 1", singleOut)
+
+        // Multi-file recovery: fenced blocks with path header
+        val fencedMulti = codegen.recoverMultipleFiles(
+            """
+            <think>emitting two files</think>
+            ```kotlin
+            // app/src/main/java/com/demo/Model.kt
+            package com.demo
+            data class Note(val id: String)
+            ```
+            ```kotlin
+            // app/src/main/java/com/demo/Util.kt
+            package com.demo
+            fun slug(s: String) = s.lowercase()
+            ```
+            """.trimIndent()
+        )
+        assertEquals(2, fencedMulti.size)
+        assertTrue(fencedMulti.any { it.first == "app/src/main/java/com/demo/Model.kt" })
+        assertTrue(fencedMulti.any { it.first == "app/src/main/java/com/demo/Util.kt" })
+
+        // Multi-file recovery: truncated trailing <file> tag
+        val truncatedMulti = codegen.recoverMultipleFiles(
+            "<file path=\"app/src/main/java/com/demo/First.kt\">package com.demo\nclass First</file>\n" +
+                "<file path=\"app/src/main/java/com/demo/Second.kt\">package com.demo\nclass Second"
+        )
+        assertEquals(2, truncatedMulti.size)
+        assertTrue(truncatedMulti.any { it.first.endsWith("Second.kt") && it.second.contains("class Second") })
+
+        val directive = codegen.buildRetryDirective("app/src/main/java/com/demo/Home.kt", "Kotlin", "Empty response")
+        assertTrue(directive.contains("app/src/main/java/com/demo/Home.kt"))
+        assertTrue(directive.contains("Empty response"))
+    }
+
+    @Test
+    fun androidProjectSynthesizer_completesMissingSkeletonAndInfersDependenciesWithoutOverwriting() {
+        val userScreen = """
+            package com.sample.habit
+
+            import androidx.compose.material3.Text
+            import androidx.compose.runtime.Composable
+            import androidx.navigation.compose.NavHost
+            import androidx.room.Entity
+            import kotlinx.serialization.Serializable
+            import okhttp3.OkHttpClient
+
+            @Serializable
+            @Entity
+            data class Habit(val id: String)
+
+            @Composable
+            fun HabitHomeScreen() {
+                Text("Habits")
+            }
+        """.trimIndent()
+
+        val result = com.valdevra.sdk.codegen.ValdevraAndroidProjectSynthesizer.completeProjectSkeleton(
+            projectName = "HabitFlow",
+            existingFiles = mapOf(
+                "app/src/main/java/com/sample/habit/HabitHomeScreen.kt" to userScreen
+            )
+        )
+
+        assertTrue(result.addedPaths.contains("settings.gradle.kts"))
+        assertTrue(result.addedPaths.contains("build.gradle.kts"))
+        assertTrue(result.addedPaths.contains("gradle.properties"))
+        assertTrue(result.addedPaths.contains("app/build.gradle.kts"))
+        assertTrue(result.addedPaths.contains("app/src/main/AndroidManifest.xml"))
+        assertTrue(result.addedPaths.contains("app/src/main/res/values/strings.xml"))
+        assertTrue(result.addedPaths.contains("app/src/main/res/values/themes.xml"))
+        assertTrue(result.addedPaths.contains("README.md"))
+        assertTrue(result.addedPaths.any { it.endsWith("MainActivity.kt") })
+        assertTrue(result.addedPaths.any { it.endsWith("AppSmokeTest.kt") })
+        // Existing user file must never be overwritten
+        assertFalse(result.filesToWrite.containsKey("app/src/main/java/com/sample/habit/HabitHomeScreen.kt"))
+
+        val gradle = result.filesToWrite["app/build.gradle.kts"].orEmpty()
+        assertTrue(gradle.contains("room-runtime"))
+        assertTrue(gradle.contains("navigation-compose"))
+        assertTrue(gradle.contains("kotlinx-serialization-json"))
+        assertTrue(gradle.contains("okhttp"))
+
+        val manifest = result.filesToWrite["app/src/main/AndroidManifest.xml"].orEmpty()
+        assertTrue(manifest.contains("android.permission.INTERNET"))
+        assertTrue(manifest.contains("android:exported=\"true\""))
+
+        val mainActivity = result.filesToWrite.entries.first { it.key.endsWith("MainActivity.kt") }.value
+        assertTrue(mainActivity.contains("HabitHomeScreen()"))
+
+        // Idempotent patching: existing Manifest without INTERNET or exported gets safely updated
+        val patchRun = com.valdevra.sdk.codegen.ValdevraAndroidProjectSynthesizer.completeProjectSkeleton(
+            projectName = "HabitFlow",
+            existingFiles = result.filesToWrite + mapOf(
+                "app/src/main/java/com/sample/habit/HabitHomeScreen.kt" to userScreen,
+                "app/src/main/AndroidManifest.xml" to """
+                    <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+                        <application>
+                            <activity android:name=".MainActivity">
+                                <intent-filter><action android:name="android.intent.action.MAIN"/></intent-filter>
+                            </activity>
+                        </application>
+                    </manifest>
+                """.trimIndent()
+            )
+        )
+        assertTrue(patchRun.updatedPaths.contains("app/src/main/AndroidManifest.xml"))
+        val patchedManifest = patchRun.filesToWrite["app/src/main/AndroidManifest.xml"].orEmpty()
+        assertTrue(patchedManifest.contains("android.permission.INTERNET"))
+        assertTrue(patchedManifest.contains("android:exported=\"true\""))
+    }
+
+    @Test
+    fun autoRepair_cleansThinkProseFences_insertsPackageAndImports_closesBraces_andRanksContext() {
+        val raw = """
+            <think>Drafting HomeScreen</think>
+            Here is your updated file:
+            ```kotlin
+            @Composable
+            fun HomeScreen() {
+                val count = remember { mutableStateOf(0) }
+                Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+                    Text("Count: ${'$'}{count.value}")
+            ```
+        """.trimIndent()
+
+        val outcome = com.valdevra.sdk.codegen.ValdevraAutoRepair.repairGeneratedFile(
+            path = "app/src/main/java/com/demo/ui/HomeScreen.kt",
+            rawContent = raw
+        )
+        assertTrue(outcome.wasRepaired)
+        assertTrue(outcome.appliedFixes.contains("stripped_think_tags"))
+        assertTrue(outcome.appliedFixes.contains("stripped_prose_preamble"))
+        assertTrue(outcome.appliedFixes.contains("inserted_package_header"))
+        assertTrue(outcome.appliedFixes.contains("added_missing_imports"))
+        assertTrue(outcome.appliedFixes.any { it.startsWith("closed_") })
+        assertTrue(outcome.content.startsWith("package com.demo.ui"))
+        assertTrue(outcome.content.contains("import androidx.compose.runtime.Composable"))
+        assertTrue(outcome.content.contains("import androidx.compose.foundation.layout.Column"))
+        assertFalse(outcome.content.contains("<think>"))
+        assertFalse(outcome.content.contains("```"))
+
+        val files = mapOf(
+            "README.md" to "# App readme",
+            "app/src/test/java/com/demo/OldTest.kt" to "class OldTest",
+            "app/src/main/java/com/demo/HabitModel.kt" to "data class Habit(val title: String)",
+            "app/src/main/java/com/demo/HabitViewModel.kt" to "class HabitViewModel { val habits = emptyList<Habit>() }",
+            "app/src/main/java/com/demo/AboutScreen.kt" to "fun AboutScreen() {}"
+        )
+        val ranked = com.valdevra.sdk.codegen.ValdevraAutoRepair.rankContextFiles(
+            query = "Build habit screen using HabitViewModel",
+            targetPaths = listOf("app/src/main/java/com/demo/HabitScreen.kt"),
+            files = files,
+            limit = 2
+        )
+        assertEquals(2, ranked.size)
+        val rankedPaths = ranked.map { it.first }
+        assertTrue(rankedPaths.any { it.endsWith("HabitViewModel.kt") })
+        assertTrue(rankedPaths.any { it.endsWith("HabitModel.kt") })
+
+        val longFile = (1..80).joinToString("\n") { idx -> "val line$idx = $idx" }
+        val repairPrompt = com.valdevra.sdk.codegen.ValdevraAutoRepair.buildCompactRepairPrompt(
+            projectName = "Demo",
+            frameworkDisplayName = "Android Compose",
+            issues = listOf(
+                com.valdevra.sdk.codegen.CompactRepairIssue(
+                    filePath = "app/src/main/java/com/demo/Big.kt",
+                    line = 45,
+                    rule = "UNRESOLVED_REF",
+                    message = "Unresolved reference 'missingSymbol'"
+                )
+            ),
+            files = mapOf("app/src/main/java/com/demo/Big.kt" to longFile),
+            windowRadius = 4
+        )
+        assertTrue(repairPrompt.contains("(error window)"))
+        assertTrue(repairPrompt.contains("45: val line45 = 45"))
+        assertFalse(repairPrompt.contains("1: val line1 = 1"))
+    }
+
+    @Test
+    fun recordHostAiCall_tracksVerifiedUsageAndProjectRollup() {
+        val sdk = Valdevra.builder(context).build()
+        sdk.recordHostAiCall(
+            providerId = "groq",
+            modelId = "llama-3.3-70b-versatile",
+            promptTokens = 210L,
+            completionTokens = 440L,
+            latencyMs = 310L,
+            success = true,
+            projectId = "proj_alpha",
+            isVerifiedProviderUsage = true
+        )
+        sdk.recordHostAiCall(
+            providerId = "litert_offline",
+            modelId = "qwen3-0.6b.litertlm",
+            promptTokens = 80L,
+            completionTokens = 90L,
+            latencyMs = 1_100L,
+            success = true,
+            projectId = "proj_alpha",
+            isVerifiedProviderUsage = false
+        )
+        val entries = sdk.usageTracker.entries.value
+        assertEquals(2, entries.size)
+        assertTrue(entries.any { it.providerId == "groq" && it.isVerifiedProviderUsage })
+        assertTrue(entries.any { it.providerId == "litert_offline" && !it.isVerifiedProviderUsage })
+        val rollup = sdk.usageTracker.summarize(projectId = "proj_alpha")
+        assertEquals(2, rollup.requestCount)
+        assertEquals(1, rollup.verifiedRequestCount)
+        assertEquals(1, rollup.estimatedRequestCount)
+        assertEquals(820L, rollup.promptTokens + rollup.completionTokens)
+    }
+
+    @Test
+    fun autonomousBuilder_freeTierWithSloppyOutput_autoRepairsSynthesizesSkeletonAndRecordsTelemetry(): Unit = runBlocking {
+        val fakeAdapter = object : com.example.core.ai.AiProviderAdapter {
+            override val providerType = com.example.core.common.AiProviderType.GROQ
+            override fun streamGenerate(
+                request: com.example.core.ai.AiRequest,
+                apiKey: String
+            ): kotlinx.coroutines.flow.Flow<com.example.core.ai.AiStreamEvent> = kotlinx.coroutines.flow.flow {
+                val text = when (request.taskTag) {
+                    "autonomous_plan" -> """
+                        <think>Planning minimal Kotlin Compose app</think>
+                        ```json
+                        {
+                          "projectName": "FocusPulse",
+                          "description": "Simple focus timer app",
+                          "framework": "kotlin_compose",
+                          "dependencies": [],
+                          "files": [
+                            {"path": "app/src/main/java/com/focus/FocusScreen.kt", "purpose": "Main focus timer screen", "category": "ui"}
+                          ]
+                        }
+                        ```
+                    """.trimIndent()
+                    "autonomous_batch" -> """
+                        <think>Writing FocusScreen with Compose</think>
+                        Here is your updated file:
+                        ```kotlin
+                        // app/src/main/java/com/focus/FocusScreen.kt
+                        @Composable
+                        fun FocusScreen() {
+                            val running = remember { mutableStateOf(false) }
+                            Column(modifier = Modifier.fillMaxSize().padding(16.dp)) {
+                                Text("Focus Pulse: ${'$'}{running.value}")
+                        ```
+                    """.trimIndent()
+                    else -> """<file path="app/src/main/java/com/focus/FocusScreen.kt">package com.focus
+import androidx.compose.runtime.Composable
+@Composable fun FocusScreen() {}</file>"""
+                }
+                emit(
+                    com.example.core.ai.AiStreamEvent.Completed(
+                        fullText = text,
+                        promptTokens = 100,
+                        completionTokens = 120,
+                        modelUsed = request.modelId,
+                        providerUsed = providerType,
+                        isVerifiedUsage = true
+                    )
+                )
+            }
+
+            override suspend fun discoverModels(apiKey: String): Result<List<com.example.core.ai.DiscoveredModel>> =
+                Result.success(emptyList())
+        }
+
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        val shadowCm = org.robolectric.Shadows.shadowOf(cm)
+        val network = cm.activeNetwork
+        if (network != null) {
+            val caps = org.robolectric.shadows.ShadowNetworkCapabilities.newInstance()
+            org.robolectric.Shadows.shadowOf(caps).addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            shadowCm.setNetworkCapabilities(network, caps)
+        }
+        val vault = com.example.core.security.KeystoreVault(context, allowInsecureTestFallback = true)
+        vault.saveProviderKey(com.example.core.common.AiProviderType.GROQ.id, "test-key")
+        val hw = com.example.core.common.HardwareMonitor(context)
+        val offlineEngine = com.example.core.ai.offline.LiteRtOfflineEngine(context, storage, hw)
+        val firebaseAdapter = com.example.core.ai.FirebaseGeminiAdapter()
+        val aiEngine = com.example.core.ai.UnifiedAiEngine(
+            firebaseAdapter = firebaseAdapter,
+            offlineEngine = offlineEngine,
+            vault = vault,
+            hardwareMonitor = hw,
+            repository = repository,
+            overrideAdapters = mapOf(com.example.core.common.AiProviderType.GROQ to fakeAdapter)
+        )
+        valdevra.ensureHydrated()
+        val builder = com.example.core.agent.AutonomousBuilderEngine(
+            aiEngine = aiEngine,
+            repository = repository,
+            storage = storage,
+            indexer = com.example.core.storage.ProjectIndexer(storage),
+            analyzer = com.example.core.storage.StaticAnalyzer(storage),
+            valdevra = valdevra
+        )
+
+        val res = builder.runAutonomousCreate(
+            userPrompt = "Build a focus timer app with Kotlin Compose",
+            attachmentContext = "",
+            images = emptyList(),
+            provider = com.example.core.common.AiProviderType.GROQ,
+            modelId = "llama-3.2-3b-preview",
+            profile = ResourceProfile.BALANCED,
+            autoFallback = false,
+            remoteBuildUrl = "",
+            preferredFramework = com.example.core.common.FrameworkType.KOTLIN_COMPOSE,
+            onStreamSummary = {}
+        )
+        assertTrue("Expected build success, got: ${res.exceptionOrNull()}", res.isSuccess)
+        val (project, progress) = res.getOrThrow()
+        try {
+            assertTrue("Expected autoRepairsCount > 0, got progress=$progress", progress.autoRepairsCount > 0)
+            assertTrue("Expected skeletonFilesCount > 0, got progress=$progress", progress.skeletonFilesCount > 0)
+            assertTrue("Expected non-blank codegenTierLabel", progress.codegenTierLabel.isNotBlank())
+
+            val screenCode = storage.readFile(project.id, "app/src/main/java/com/focus/FocusScreen.kt")
+            assertTrue(screenCode.contains("package com.focus"))
+            assertTrue(screenCode.contains("import androidx.compose.runtime.Composable"))
+            assertFalse(screenCode.contains("<think>"))
+
+            val paths = storage.listSourcePaths(project.id)
+            assertTrue(paths.contains("settings.gradle.kts"))
+            assertTrue(paths.contains("app/build.gradle.kts"))
+            assertTrue(paths.contains("app/src/main/AndroidManifest.xml"))
+            assertTrue(paths.any { it.endsWith("MainActivity.kt") })
+
+            val mainActivity = storage.readFile(project.id, paths.first { it.endsWith("MainActivity.kt") })
+            assertTrue(mainActivity.contains("FocusScreen()"))
+
+            val codegenSummary = valdevra.codegen.summarizeTelemetry()
+            assertEquals(1, codegenSummary.totalBuilds)
+            assertTrue(codegenSummary.totalAutoRepairs > 0)
+            assertTrue(codegenSummary.totalSkeletonFiles > 0)
+            assertTrue(valdevra.artifactRegistry.forProject(project.id).isNotEmpty())
+        } finally {
+            repository.deleteProject(project.id)
+        }
+    }
+
+    @Test
+    fun androidProjectSynthesizer_handlesCustomThemeSubpackageActivityPluginsAndPerActivityExported() {
+        val customTheme = """
+            package com.demo.pulse.theme
+            import androidx.compose.material3.MaterialTheme
+            import androidx.compose.runtime.Composable
+            @Composable
+            fun PulseTheme(content: @Composable () -> Unit) {
+                MaterialTheme(content = content)
+            }
+        """.trimIndent()
+        val model = """
+            package com.demo.pulse
+            import kotlinx.serialization.Serializable
+            @Serializable
+            data class PulseItem(val id: String)
+        """.trimIndent()
+        val existingGradle = """
+            plugins {
+                id("com.android.application")
+                id("org.jetbrains.kotlin.android")
+            }
+            dependencies {
+                implementation("androidx.core:core-ktx:1.15.0")
+            }
+        """.trimIndent()
+        val existingManifest = """
+            <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+                <application>
+                    <activity android:name=".MainActivity" android:exported="true" />
+                    <activity android:name=".DetailActivity" />
+                </application>
+            </manifest>
+        """.trimIndent()
+
+        val result = com.valdevra.sdk.codegen.ValdevraAndroidProjectSynthesizer.completeProjectSkeleton(
+            projectName = "Pulse",
+            existingFiles = mapOf(
+                "app/src/main/java/com/demo/pulse/PulseItem.kt" to model,
+                "app/src/main/java/com/demo/pulse/theme/Theme.kt" to customTheme,
+                "app/build.gradle.kts" to existingGradle,
+                "app/src/main/AndroidManifest.xml" to existingManifest
+            )
+        )
+        assertTrue(result.addedPaths.contains("app/proguard-rules.pro"))
+        val mainActivity = result.filesToWrite.entries.first { it.key.endsWith("MainActivity.kt") }.value
+        assertTrue(mainActivity.contains("import com.demo.pulse.theme.PulseTheme"))
+        assertFalse(mainActivity.contains("AppTheme"))
+        assertTrue(mainActivity.contains("PulseTheme {"))
+
+        val patchedGradle = result.filesToWrite["app/build.gradle.kts"].orEmpty()
+        assertTrue(patchedGradle.contains("""id("org.jetbrains.kotlin.plugin.serialization")"""))
+        assertTrue(patchedGradle.contains("kotlinx-serialization-json"))
+
+        val patchedManifest = result.filesToWrite["app/src/main/AndroidManifest.xml"].orEmpty()
+        assertTrue(patchedManifest.contains("""android:exported="false""""))
+
+        // Also verify zero duplicate MaterialTheme import when no theme and no screen exist
+        val bare = com.valdevra.sdk.codegen.ValdevraAndroidProjectSynthesizer.completeProjectSkeleton(
+            projectName = "BareApp",
+            existingFiles = mapOf("app/src/main/java/com/bare/Helper.kt" to "package com.bare\nfun ok() = 1")
+        )
+        val bareMain = bare.filesToWrite.entries.first { it.key.endsWith("MainActivity.kt") }.value
+        val materialImportCount = bareMain.lines().count { it.trim() == "import androidx.compose.material3.MaterialTheme" }
+        assertEquals(1, materialImportCount)
+        assertTrue(bare.filesToWrite["app/build.gradle.kts"].orEmpty().contains("compileSdk = 36"))
+    }
+
+    @Test
+    fun proLoopVerifier_parsesThinkTaggedAndTruncatedAuditJson() {
+        val raw = """
+            <think>Reviewing files carefully for completeness...</think>
+            ```json
+            {
+              "completionPercent": 72,
+              "isProReady": false,
+              "missingFeatures": ["Add empty state"],
+              "brokenIssues": ["Missing validation"],
+              "filesToCreateOrUpdate": [
+                {"path": "app/src/main/java/Home.kt", "purpose": "Add empty state", "category": "ui"}
+              ]
+            }
+            ```
+        """.trimIndent()
+        val parsed = com.example.core.agent.ProLoopVerifier.parseAuditResponse(raw)
+        assertEquals(72, parsed.completionPercent)
+        assertFalse(parsed.isProReady)
+        assertEquals(1, parsed.missingFeatures.size)
+        assertEquals(1, parsed.brokenIssues.size)
+        assertEquals(1, parsed.filesToFixOrAdd.size)
+        assertEquals("app/src/main/java/Home.kt", parsed.filesToFixOrAdd.first().path)
+    }
+
+    @Test
+    fun agentToolExecutor_enforcesSdkPathHygiene_safePatch_securityAudit_andQualityGate(): Unit = runBlocking {
+        val project = repository.createProject("ToolAuditProj", "SDK tools test", com.example.core.common.FrameworkType.KOTLIN_COMPOSE)
+        try {
+            val executor = com.example.core.tools.AgentToolExecutor(
+                repository = repository,
+                storage = storage,
+                analyzer = com.example.core.storage.StaticAnalyzer(storage),
+                indexer = com.example.core.storage.ProjectIndexer(storage)
+            )
+            executor.attachValdevra(valdevra)
+
+            // Blocked protected/traversal writes
+            val envWrite = executor.execute(
+                project.id,
+                "write_file",
+                org.json.JSONObject().put("path", ".env").put("content", "KEY=1")
+            )
+            assertFalse(envWrite.success)
+
+            val traversalWrite = executor.execute(
+                project.id,
+                "write_file",
+                org.json.JSONObject().put("path", "../escape.kt").put("content", "bad")
+            )
+            assertFalse(traversalWrite.success)
+
+            // Safe write + artifact registration + auto-repair
+            val okWrite = executor.execute(
+                project.id,
+                "write_file",
+                org.json.JSONObject()
+                    .put("path", "app/src/main/java/com/demo/App.kt")
+                    .put("content", "<think>note</think>\nval apiKey = \"sk-1234567890abcdefghijklmnop\"\nval x = 1\nval y = 1")
+            )
+            assertTrue(okWrite.success)
+            assertTrue(valdevra.artifactRegistry.forProject(project.id).any { it.path == "app/src/main/java/com/demo/App.kt" })
+
+            // Ambiguous replace rejected safely
+            val ambig = executor.execute(
+                project.id,
+                "replace_code",
+                org.json.JSONObject()
+                    .put("path", "app/src/main/java/com/demo/App.kt")
+                    .put("target", "1")
+                    .put("replacement", "2")
+            )
+            assertFalse(ambig.success)
+
+            // Security audit catches leaked key
+            val sec = executor.execute(project.id, "security_audit", org.json.JSONObject())
+            assertTrue(sec.success)
+            assertTrue(sec.summary.contains("ISSUES FOUND"))
+
+            // Quality gate reports real status
+            val gate = executor.execute(project.id, "quality_gate", org.json.JSONObject())
+            assertTrue(gate.success)
+            assertTrue(gate.summary.contains("Quality Gate:"))
+        } finally {
+            repository.deleteProject(project.id)
+        }
+    }
+
+    @Test
+    fun aiEditorAssist_stripsThinkTagsAndAutoRepairsExtractedCode() {
+        val raw = """
+            <think>Refactoring screen</think>
+            ```kotlin
+            @Composable
+            fun DemoScreen() {
+                Text("Hi")
+            ```
+        """.trimIndent()
+        val extracted = com.example.feature.codeeditor.extractGeneratedCode(
+            text = raw,
+            originalContent = "",
+            targetPath = "app/src/main/java/com/demo/DemoScreen.kt"
+        )
+        assertNotNull(extracted)
+        assertTrue(extracted!!.startsWith("package com.demo"))
+        assertTrue(extracted.contains("import androidx.compose.runtime.Composable"))
+        assertTrue(extracted.contains("import androidx.compose.material3.Text"))
+        assertFalse(extracted.contains("<think>"))
+        assertFalse(extracted.contains("```"))
+    }
+
+    @Test
+    fun unifiedAiEngine_capsJsonTemperature_fastFailsUnhealthyProvider_andCleansTestPreview(): Unit = runBlocking {
+        val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as android.net.ConnectivityManager
+        val network = cm.activeNetwork
+        if (network != null) {
+            val caps = org.robolectric.shadows.ShadowNetworkCapabilities.newInstance()
+            org.robolectric.Shadows.shadowOf(caps).addCapability(android.net.NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            org.robolectric.Shadows.shadowOf(cm).setNetworkCapabilities(network, caps)
+        }
+        var calls = 0
+        val fakeGroq = object : com.example.core.ai.AiProviderAdapter {
+            override val providerType = com.example.core.common.AiProviderType.GROQ
+            override fun streamGenerate(
+                request: com.example.core.ai.AiRequest,
+                apiKey: String
+            ): kotlinx.coroutines.flow.Flow<com.example.core.ai.AiStreamEvent> = kotlinx.coroutines.flow.flow {
+                calls++
+                if (request.prompt == "Reply with OK.") {
+                    emit(com.example.core.ai.AiStreamEvent.Delta("<think>checking</think>OK"))
+                    emit(
+                        com.example.core.ai.AiStreamEvent.Completed(
+                            fullText = "",
+                            promptTokens = 4,
+                            completionTokens = 4,
+                            modelUsed = request.modelId,
+                            providerUsed = providerType,
+                            isVerifiedUsage = true
+                        )
+                    )
+                } else {
+                    throw java.io.IOException("HTTP 429 rate limit")
+                }
+            }
+
+            override suspend fun discoverModels(apiKey: String) = Result.success(emptyList<com.example.core.ai.DiscoveredModel>())
+        }
+        val vault = com.example.core.security.KeystoreVault(context, allowInsecureTestFallback = true)
+        vault.saveProviderKey(com.example.core.common.AiProviderType.GROQ.id, "test-key")
+        val hw = com.example.core.common.HardwareMonitor(context)
+        val offlineEngine = com.example.core.ai.offline.LiteRtOfflineEngine(context, storage, hw)
+        val engine = com.example.core.ai.UnifiedAiEngine(
+            firebaseAdapter = com.example.core.ai.FirebaseGeminiAdapter(),
+            offlineEngine = offlineEngine,
+            vault = vault,
+            hardwareMonitor = hw,
+            repository = repository,
+            overrideAdapters = mapOf(com.example.core.common.AiProviderType.GROQ to fakeGroq),
+            unhealthyProviderIdsProvider = { setOf("groq") }
+        )
+
+        // Test connection strips <think> tags and uses Delta fallback
+        val testRes = engine.testProviderConnection(com.example.core.common.AiProviderType.GROQ, "llama-3.3-70b-versatile")
+        assertTrue(testRes.success)
+        assertEquals("OK", testRes.sampleOutput)
+
+        // Unhealthy provider uses 1 fast attempt instead of retrying before failing
+        calls = 0
+        val streamRes = runCatching {
+            engine.stream(
+                provider = com.example.core.common.AiProviderType.GROQ,
+                request = com.example.core.ai.AiRequest(prompt = "hello", modelId = "llama-3.3-70b-versatile", jsonMode = true),
+                profile = ResourceProfile.BALANCED,
+                autoFallback = true
+            ).collect {}
+        }
+        assertTrue(streamRes.isFailure)
+        assertEquals(1, calls)
+    }
+
+    @Test
+    fun autoRepair_stripsTrailingProseAfterFence_ignoresRawStringBraces_andSkipsCommentImports() {
+        val rawWithTrailingProse = """
+            Here is your screen:
+            ```kotlin
+            package com.demo.ui
+
+            // Button("example") should not trigger import
+            @Composable
+            fun DemoScreen() {
+                val schema = ""${'"'}{ "broken": true ""${'"'}
+                Surface {
+                    LazyColumn {
+                        items(listOf("a", "b")) { label ->
+                            Text(label)
+                        }
+                    }
+                }
+            }
+            ```
+
+            Hope this helps!
+        """.trimIndent()
+
+        val outcome = com.valdevra.sdk.codegen.ValdevraAutoRepair.repairGeneratedFile(
+            "app/src/main/java/com/demo/ui/DemoScreen.kt",
+            rawWithTrailingProse
+        )
+        assertFalse("Trailing prose should be stripped", outcome.content.contains("Hope this helps"))
+        assertFalse("Closing fence should be stripped", outcome.content.contains("```"))
+        assertFalse(
+            "Braces inside triple-quoted raw strings must not trigger bogus brace closing",
+            outcome.appliedFixes.any { it.startsWith("closed_") }
+        )
+        assertFalse(
+            "Commented Button reference must not inject Button import",
+            outcome.content.contains("import androidx.compose.material3.Button")
+        )
+        assertTrue(
+            "LazyColumn + items() should auto-import foundation.lazy.items",
+            outcome.content.contains("import androidx.compose.foundation.lazy.items")
+        )
+        assertTrue(
+            "Surface should be auto-imported",
+            outcome.content.contains("import androidx.compose.material3.Surface")
+        )
+        assertTrue(
+            "Text should be auto-imported",
+            outcome.content.contains("import androidx.compose.material3.Text")
+        )
+    }
+
+    @Test
+    fun androidProjectSynthesizer_addsKspPluginAndRoomCompilerForRoomEntities() {
+        val files = mapOf(
+            "app/src/main/java/com/demo/notes/NoteEntity.kt" to """
+                package com.demo.notes
+
+                import androidx.room.Entity
+                import androidx.room.PrimaryKey
+
+                @Entity(tableName = "notes")
+                data class NoteEntity(@PrimaryKey val id: Int, val title: String)
+            """.trimIndent()
+        )
+        val result = com.valdevra.sdk.codegen.ValdevraAndroidProjectSynthesizer.completeProjectSkeleton("NotesApp", files)
+        val rootGradle = result.filesToWrite["build.gradle.kts"].orEmpty()
+        val appGradle = result.filesToWrite["app/build.gradle.kts"].orEmpty()
+
+        assertTrue("Root Gradle must declare KSP plugin", rootGradle.contains("""id("com.google.devtools.ksp")"""))
+        assertTrue("App Gradle must apply KSP plugin", appGradle.contains("""id("com.google.devtools.ksp")"""))
+        assertTrue("App Gradle must include room-compiler via ksp()", appGradle.contains("""ksp("androidx.room:room-compiler:2.7.0")"""))
+    }
+
+    @Test
+    fun valdevra_recordHostAiCall_marksFailedOverPrimaryProviderUnhealthyAfterThreshold() {
+        val sdk = Valdevra.builder(context).build()
+        repeat(3) {
+            sdk.recordHostAiCall(
+                providerId = "firebase_gemini",
+                modelId = "gemini-2.5-flash",
+                promptTokens = 10,
+                completionTokens = 10,
+                latencyMs = 120,
+                success = true,
+                fallbackFromProviderId = "groq"
+            )
+        }
+        assertTrue(
+            "Repeated failover from groq must mark groq unhealthy to avoid wasted retries",
+            "groq" in sdk.usageTracker.unhealthyProviderIds()
+        )
     }
 }
 

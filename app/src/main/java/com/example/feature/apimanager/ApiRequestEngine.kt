@@ -138,7 +138,13 @@ object ApiRequestEngine {
         val resolvedHeaders = interpolate(ep.headersJson, envVars, ep.environment)
         val resolvedBody = interpolate(ep.body, envVars, ep.environment)
 
-        val missing = findUnresolvedVariables(resolvedUrl, envVars, ep.environment)
+        val missingUrl = findUnresolvedVariables(resolvedUrl, envVars, ep.environment)
+        val missingAuth = if (ep.authType == "Bearer" && ep.authValue.isNotBlank()) {
+            findUnresolvedVariables(ep.authValue, envVars, ep.environment)
+        } else {
+            emptyList()
+        }
+        val missing = (missingUrl + missingAuth).distinct()
         if (missing.isNotEmpty()) {
             val msg = "Missing environment variable(s) for ${ep.environment}: ${missing.joinToString(", ") { "{{$it}}" }}"
             return@withContext ApiExecutionResult(

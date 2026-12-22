@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -113,7 +114,7 @@ fun GitScreen(
     LaunchedEffect(projectId, commits.size) { refreshDiff() }
 
     Scaffold(
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        contentWindowInsets = if (embeddedInWorkspace) WindowInsets(0, 0, 0, 0) else WindowInsets.navigationBars,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             if (!embeddedInWorkspace) {
@@ -532,12 +533,15 @@ fun GitScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    scope.launch {
-                        repository.switchOrCreateBranch(projectId, branchName)
-                        showBranchDialog = false
+                TextButton(
+                    enabled = branchName.isNotBlank(),
+                    onClick = {
+                        scope.launch {
+                            repository.switchOrCreateBranch(projectId, branchName)
+                            showBranchDialog = false
+                        }
                     }
-                }) { Text("Switch") }
+                ) { Text("Switch") }
             },
             dismissButton = { TextButton(onClick = { showBranchDialog = false }) { Text("Cancel") } }
         )

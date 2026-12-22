@@ -324,20 +324,21 @@ class LiteRtOfflineEngine(
         val loadedEngine = engine ?: throw IllegalStateException(
             "No LiteRT-LM model loaded. Open Settings → Offline AI to load or import a .litertlm model."
         )
-        val useFresh = request.freshContext || request.jsonMode
+        val isCodegenTask = request.jsonMode || request.taskTag?.startsWith("autonomous_") == true || request.taskTag?.startsWith("continuous_") == true
+        val useFresh = request.freshContext || isCodegenTask
         val effectiveSys = request.systemInstruction.ifBlank {
             "You are AIBuilder Pro, an expert offline software architect and code assistant."
         }.take((profile.maxContextChars / 3).coerceAtLeast(400))
 
         val conv = if (useFresh) {
             runCatching { conversation?.close() }
-            val safeTemp = request.temperature.coerceIn(0.0, 1.0)
+            val safeTemp = if (request.jsonMode) request.temperature.coerceIn(0.0, 0.25) else request.temperature.coerceIn(0.0, 1.0)
             val safeTopP = request.topP.coerceIn(0.1, 1.0)
             val fresh = loadedEngine.createConversation(
                 ConversationConfig(
                     systemInstruction = Contents.of(effectiveSys),
                     samplerConfig = SamplerConfig(
-                        topK = if (request.jsonMode) 12 else 24,
+                        topK = if (isCodegenTask) 12 else 24,
                         topP = safeTopP,
                         temperature = safeTemp
                     )
@@ -379,14 +380,20 @@ class LiteRtOfflineEngine(
                     emit(AiStreamEvent.Delta(text))
                 }
             }
-            val full = buffer.toString()
+            val rawFull = buffer.toString()
+            val full = if (isCodegenTask) {
+                com.valdevra.sdk.codegen.ValdevraAutoRepair.stripReasoningTags(rawFull)
+            } else {
+                rawFull
+            }
             emit(
                 AiStreamEvent.Completed(
                     fullText = full,
                     promptTokens = (boundedPrompt.length / 4).coerceAtLeast(1),
-                    completionTokens = (full.length / 4).coerceAtLeast(1),
+                    completionTokens = (rawFull.length / 4).coerceAtLeast(1),
                     modelUsed = _state.value.loadedModelName ?: "litert-lm",
-                    providerUsed = AiProviderType.LITERT_OFFLINE
+                    providerUsed = AiProviderType.LITERT_OFFLINE,
+                    isVerifiedUsage = false
                 )
             )
         } catch (e: CancellationException) {

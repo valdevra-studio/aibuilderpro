@@ -237,11 +237,20 @@ fun LiveBuildProgressCard(
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
                 MetaPill(label = progress.frameworkName.ifBlank { "Multi-Framework" })
+                if (progress.codegenTierLabel.isNotBlank()) {
+                    MetaPill(label = progress.codegenTierLabel)
+                }
                 if (progress.isProEdition) {
                     MetaPill(label = "PRO EDITION")
                 }
                 if (progress.isLoopMode) {
                     MetaPill(label = "LOOP ${progress.loopPass.coerceAtLeast(1)}/${progress.maxLoopPasses}")
+                }
+                if (progress.autoRepairsCount > 0) {
+                    MetaPill(label = "+${progress.autoRepairsCount} repaired")
+                }
+                if (progress.skeletonFilesCount > 0) {
+                    MetaPill(label = "+${progress.skeletonFilesCount} skeleton")
                 }
                 if (progress.qualityScore > 0) {
                     val qColor = when {

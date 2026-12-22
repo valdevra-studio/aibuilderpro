@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -124,6 +125,7 @@ fun SettingsScreen(
     offlineEngine: LiteRtOfflineEngine,
     repository: StudioRepository,
     valdevra: com.valdevra.sdk.Valdevra? = null,
+    resolvedActiveProjectId: String? = null,
     onOpenAgentBuilder: () -> Unit = {},
     onOpenWorkflowBuilder: () -> Unit = {},
     onOpenValdevraEcosystem: () -> Unit = {},
@@ -177,7 +179,7 @@ fun SettingsScreen(
     }
 
     Scaffold(
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        contentWindowInsets = WindowInsets.navigationBars,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             TopAppBar(
@@ -653,7 +655,7 @@ fun SettingsScreen(
                         SettingsValdevraSdkPane(
                             valdevra = valdevra,
                             remoteBuildUrl = settings.remoteBuildServerUrl,
-                            activeProjectId = settings.activeProjectId,
+                            activeProjectId = resolvedActiveProjectId ?: settings.activeProjectId,
                             onOpenAgentBuilder = onOpenAgentBuilder,
                             onOpenWorkflowBuilder = onOpenWorkflowBuilder,
                             onOpenValdevraEcosystem = onOpenValdevraEcosystem,

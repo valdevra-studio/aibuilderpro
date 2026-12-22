@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,11 +22,14 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Api
+import androidx.compose.material.icons.rounded.AutoAwesomeMotion
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderCopy
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -146,6 +150,9 @@ fun StudioNavHost(container: AppContainer) {
                 onOpenApi = { pid -> navigateToWorkspace(pid, WorkspaceToolTab.API) },
                 onOpenGit = { pid -> navigateToWorkspace(pid, WorkspaceToolTab.GIT) },
                 onOpenPreview = { pid -> navigateToWorkspace(pid, WorkspaceToolTab.PREVIEW) },
+                onOpenAgentBuilder = { navController.navigate(ValdevraAgentsRoute) },
+                onOpenWorkflowBuilder = { navController.navigate(ValdevraWorkflowsRoute) },
+                onOpenValdevraEcosystem = { navController.navigate(ValdevraEcosystemRoute) },
                 onOpenSettings = { navController.navigate(SettingsRoute) }
             )
         }
@@ -200,6 +207,7 @@ fun StudioNavHost(container: AppContainer) {
                 offlineEngine = container.liteRtOfflineEngine,
                 repository = container.repository,
                 valdevra = container.valdevra,
+                resolvedActiveProjectId = activeProjectId,
                 onOpenAgentBuilder = { navController.navigate(ValdevraAgentsRoute) },
                 onOpenWorkflowBuilder = { navController.navigate(ValdevraWorkflowsRoute) },
                 onOpenValdevraEcosystem = { navController.navigate(ValdevraEcosystemRoute) },
@@ -262,6 +270,9 @@ private fun WorkspaceHubScreen(
     onOpenApi: (String) -> Unit,
     onOpenGit: (String) -> Unit,
     onOpenPreview: (String) -> Unit,
+    onOpenAgentBuilder: () -> Unit,
+    onOpenWorkflowBuilder: () -> Unit,
+    onOpenValdevraEcosystem: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val tools = listOf(
@@ -274,7 +285,7 @@ private fun WorkspaceHubScreen(
         HubToolItem("File Explorer", "Tree, grep, history & bulk ops", Icons.Rounded.Folder, AmberWarning, true) {
             it?.let(onOpenFiles)
         },
-        HubToolItem("Live Preview", "Device frames, WebView & build check", Icons.Rounded.PlayCircle, EmeraldSuccess, true) {
+        HubToolItem("Live Preview", "Device frames, blueprints & build check", Icons.Rounded.PlayCircle, EmeraldSuccess, true) {
             it?.let(onOpenPreview)
         },
         HubToolItem("Terminal", "Sandboxed CLI, lint & git", Icons.Rounded.Terminal, ElectricCyan, true) {
@@ -286,13 +297,22 @@ private fun WorkspaceHubScreen(
         HubToolItem("Git Control", "Branches, diffs & snapshots", Icons.Rounded.AccountTree, EmeraldSuccess, true) {
             it?.let(onOpenGit)
         },
+        HubToolItem("Agent Studio", "Build, version & evaluate Valdevra agents", Icons.Rounded.SmartToy, IndigoSpark, false) {
+            onOpenAgentBuilder()
+        },
+        HubToolItem("Workflow Studio", "24-node DAG designer & approval gates", Icons.Rounded.AutoAwesomeMotion, ElectricCyan, false) {
+            onOpenWorkflowBuilder()
+        },
+        HubToolItem("SDK Ecosystem", "Plugins, memory, security & templates", Icons.Rounded.Extension, EmeraldSuccess, false) {
+            onOpenValdevraEcosystem()
+        },
         HubToolItem("Settings & SDK", "AI providers, Valdevra SDK & device profile", Icons.Rounded.Settings, AmberWarning, false) {
             onOpenSettings()
         }
     )
 
     Scaffold(
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        contentWindowInsets = WindowInsets.navigationBars,
         topBar = {
             TopAppBar(
                 title = {

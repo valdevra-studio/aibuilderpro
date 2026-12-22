@@ -154,6 +154,23 @@ internal fun AgentOrchestratorTab(
                 steps = 10
             )
         }
+        if (deadlocks.isNotEmpty()) {
+            item {
+                Card(
+                    colors = CardDefaults.cardColors(containerColor = RoseError.copy(alpha = 0.14f)),
+                    border = BorderStroke(1.dp, RoseError),
+                    modifier = Modifier.testTag("orchestrator_deadlock_card")
+                ) {
+                    Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("Dependency Deadlock Detected", style = MaterialTheme.typography.labelLarge, color = RoseError)
+                        Text(
+                            deadlocks.joinToString("\n") { "• $it" },
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            }
+        }
         item {
             Button(
                 onClick = {

@@ -30,6 +30,11 @@ object SharedHttpClient {
     }
 }
 
+internal fun parseRetryAfterMs(header: String?, fallbackMs: Long = 1_200L): Long {
+    val seconds = header?.trim()?.toLongOrNull() ?: return fallbackMs
+    return (seconds * 1000L).coerceIn(300L, 6_000L)
+}
+
 /**
  * Adapter for OpenAI-compatible SSE chat completion APIs:
  * OpenAI, DeepSeek, Mistral AI, xAI (Grok), Groq, and OpenRouter.
@@ -63,7 +68,25 @@ class OpenAiCompatibleAdapter(
             put("temperature", request.temperature)
             put("top_p", request.topP)
             put("max_tokens", request.maxTokens)
-            if (request.jsonMode && providerType in setOf(AiProviderType.OPENAI, AiProviderType.DEEPSEEK, AiProviderType.GROQ)) {
+            if (request.stream && providerType in setOf(
+                    AiProviderType.OPENAI,
+                    AiProviderType.DEEPSEEK,
+                    AiProviderType.GROQ,
+                    AiProviderType.MISTRAL,
+                    AiProviderType.XAI,
+                    AiProviderType.OPENROUTER
+                )
+            ) {
+                put("stream_options", JSONObject().put("include_usage", true))
+            }
+            if (request.jsonMode && providerType in setOf(
+                    AiProviderType.OPENAI,
+                    AiProviderType.DEEPSEEK,
+                    AiProviderType.GROQ,
+                    AiProviderType.MISTRAL,
+                    AiProviderType.XAI
+                )
+            ) {
                 put("response_format", JSONObject().put("type", "json_object"))
             }
         }
@@ -92,7 +115,8 @@ class OpenAiCompatibleAdapter(
                     if (resp.code == 429 || resp.code in 500..504) {
                         val errBody = resp.body?.string().orEmpty().take(300)
                         if (attempt < 2) {
-                            delay(1200L)
+                            val waitMs = parseRetryAfterMs(resp.header("Retry-After"), fallbackMs = 1200L)
+                            delay(waitMs)
                             lastError = IOException("HTTP ${resp.code}: $errBody")
                             return@use
                         }
@@ -105,14 +129,18 @@ class OpenAiCompatibleAdapter(
 
                     var promptTokens = (request.prompt.length / 4).coerceAtLeast(1)
                     var completionTokens = 0
+                    var verifiedUsage = false
                     val buffer = StringBuilder()
 
                     if (!request.stream) {
                         val rawJson = resp.body?.string().orEmpty()
                         val obj = JSONObject(rawJson)
                         obj.optJSONObject("usage")?.let { usage ->
-                            promptTokens = usage.optInt("prompt_tokens", promptTokens)
-                            completionTokens = usage.optInt("completion_tokens", completionTokens)
+                            if (usage.has("prompt_tokens") || usage.has("completion_tokens")) {
+                                promptTokens = usage.optInt("prompt_tokens", promptTokens)
+                                completionTokens = usage.optInt("completion_tokens", completionTokens)
+                                verifiedUsage = true
+                            }
                         }
                         val fullContent = obj.optJSONArray("choices")
                             ?.optJSONObject(0)
@@ -133,8 +161,11 @@ class OpenAiCompatibleAdapter(
                             runCatching {
                                 val obj = JSONObject(data)
                                 obj.optJSONObject("usage")?.let { usage ->
-                                    promptTokens = usage.optInt("prompt_tokens", promptTokens)
-                                    completionTokens = usage.optInt("completion_tokens", completionTokens)
+                                    if (usage.has("prompt_tokens") || usage.has("completion_tokens")) {
+                                        promptTokens = usage.optInt("prompt_tokens", promptTokens)
+                                        completionTokens = usage.optInt("completion_tokens", completionTokens)
+                                        verifiedUsage = true
+                                    }
                                 }
                                 val choices = obj.optJSONArray("choices")
                                 if (choices != null && choices.length() > 0) {
@@ -154,6 +185,7 @@ class OpenAiCompatibleAdapter(
                     val full = buffer.toString()
                     if (completionTokens == 0 && full.isNotEmpty()) {
                         completionTokens = (full.length / 4).coerceAtLeast(1)
+                        verifiedUsage = false
                     }
                     emit(
                         AiStreamEvent.Completed(
@@ -161,7 +193,8 @@ class OpenAiCompatibleAdapter(
                             promptTokens = promptTokens,
                             completionTokens = completionTokens,
                             modelUsed = model,
-                            providerUsed = providerType
+                            providerUsed = providerType,
+                            isVerifiedUsage = verifiedUsage
                         )
                     )
                     return@flow
@@ -252,54 +285,87 @@ class AnthropicAdapter(
             .post(payload.toString().toRequestBody(jsonMediaType))
             .build()
 
-        httpClient.newCall(httpReq).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                throw IOException("Anthropic HTTP ${resp.code}: ${resp.body?.string()?.take(350)}")
-            }
-            val source = resp.body?.source() ?: throw IOException("Empty Anthropic response")
-            val buffer = StringBuilder()
-            var promptTokens = (request.prompt.length / 4).coerceAtLeast(1)
-            var completionTokens = 0
+        var attempt = 0
+        var lastError: Exception? = null
+        while (attempt < 2) {
+            attempt++
+            try {
+                httpClient.newCall(httpReq).execute().use { resp ->
+                    if (resp.code == 429 || resp.code == 529 || resp.code in 500..504) {
+                        val errBody = resp.body?.string().orEmpty().take(350)
+                        if (attempt < 2) {
+                            delay(parseRetryAfterMs(resp.header("Retry-After"), fallbackMs = 1_200L))
+                            lastError = IOException("Anthropic HTTP ${resp.code}: $errBody")
+                            return@use
+                        }
+                        throw IOException("Anthropic HTTP ${resp.code}: $errBody")
+                    }
+                    if (!resp.isSuccessful) {
+                        throw IOException("Anthropic HTTP ${resp.code}: ${resp.body?.string()?.take(350)}")
+                    }
+                    val source = resp.body?.source() ?: throw IOException("Empty Anthropic response")
+                    val buffer = StringBuilder()
+                    var promptTokens = (request.prompt.length / 4).coerceAtLeast(1)
+                    var completionTokens = 0
+                    var verifiedPrompt = false
+                    var verifiedCompletion = false
 
-            while (!source.exhausted()) {
-                val line = source.readUtf8Line() ?: break
-                if (!line.startsWith("data:")) continue
-                val data = line.removePrefix("data:").trim()
-                runCatching {
-                    val obj = JSONObject(data)
-                    when (obj.optString("type")) {
-                        "message_start" -> {
-                            obj.optJSONObject("message")?.optJSONObject("usage")?.let { u ->
-                                promptTokens = u.optInt("input_tokens", promptTokens)
-                            }
-                        }
-                        "content_block_delta" -> {
-                            val deltaText = obj.optJSONObject("delta")?.optString("text", "").orEmpty()
-                            if (deltaText.isNotEmpty()) {
-                                buffer.append(deltaText)
-                                emit(AiStreamEvent.Delta(deltaText))
-                            }
-                        }
-                        "message_delta" -> {
-                            obj.optJSONObject("usage")?.let { u ->
-                                completionTokens = u.optInt("output_tokens", completionTokens)
+                    while (!source.exhausted()) {
+                        val line = source.readUtf8Line() ?: break
+                        if (!line.startsWith("data:")) continue
+                        val data = line.removePrefix("data:").trim()
+                        runCatching {
+                            val obj = JSONObject(data)
+                            when (obj.optString("type")) {
+                                "message_start" -> {
+                                    obj.optJSONObject("message")?.optJSONObject("usage")?.let { u ->
+                                        if (u.has("input_tokens")) {
+                                            promptTokens = u.optInt("input_tokens", promptTokens)
+                                            verifiedPrompt = true
+                                        }
+                                    }
+                                }
+                                "content_block_delta" -> {
+                                    val deltaText = obj.optJSONObject("delta")?.optString("text", "").orEmpty()
+                                    if (deltaText.isNotEmpty()) {
+                                        buffer.append(deltaText)
+                                        emit(AiStreamEvent.Delta(deltaText))
+                                    }
+                                }
+                                "message_delta" -> {
+                                    obj.optJSONObject("usage")?.let { u ->
+                                        if (u.has("output_tokens")) {
+                                            completionTokens = u.optInt("output_tokens", completionTokens)
+                                            verifiedCompletion = true
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
+                    val full = buffer.toString()
+                    if (completionTokens == 0 && full.isNotEmpty()) {
+                        completionTokens = (full.length / 4).coerceAtLeast(1)
+                        verifiedCompletion = false
+                    }
+                    emit(
+                        AiStreamEvent.Completed(
+                            fullText = full,
+                            promptTokens = promptTokens,
+                            completionTokens = completionTokens,
+                            modelUsed = model,
+                            providerUsed = providerType,
+                            isVerifiedUsage = verifiedPrompt && verifiedCompletion
+                        )
+                    )
+                    return@flow
                 }
+            } catch (e: IOException) {
+                lastError = e
+                if (attempt >= 2) throw e
             }
-            val full = buffer.toString()
-            if (completionTokens == 0 && full.isNotEmpty()) completionTokens = (full.length / 4).coerceAtLeast(1)
-            emit(
-                AiStreamEvent.Completed(
-                    fullText = full,
-                    promptTokens = promptTokens,
-                    completionTokens = completionTokens,
-                    modelUsed = model,
-                    providerUsed = providerType
-                )
-            )
         }
+        throw (lastError ?: IOException("Anthropic request failed"))
     }.flowOn(Dispatchers.IO)
 
     override suspend fun discoverModels(apiKey: String): Result<List<DiscoveredModel>> =
@@ -394,59 +460,89 @@ class GeminiApiKeyAdapter(
             put("generationConfig", genConfig)
         }
 
-        val url = "${providerType.baseUrl}/models/$model:streamGenerateContent?alt=sse&key=$apiKey"
+        val url = "${providerType.baseUrl}/models/$model:streamGenerateContent?alt=sse"
         val httpReq = Request.Builder()
             .url(url)
+            .header("x-goog-api-key", apiKey)
             .header("Content-Type", "application/json")
             .post(payload.toString().toRequestBody(jsonMediaType))
             .build()
 
-        httpClient.newCall(httpReq).execute().use { resp ->
-            if (!resp.isSuccessful) {
-                throw IOException("Gemini API HTTP ${resp.code}: ${resp.body?.string()?.take(350)}")
-            }
-            val source = resp.body?.source() ?: throw IOException("Empty Gemini API response")
-            val buffer = StringBuilder()
-            var promptTokens = (request.prompt.length / 4).coerceAtLeast(1)
-            var completionTokens = 0
-
-            while (!source.exhausted()) {
-                val line = source.readUtf8Line() ?: break
-                if (!line.startsWith("data:")) continue
-                val data = line.removePrefix("data:").trim()
-                runCatching {
-                    val obj = JSONObject(data)
-                    obj.optJSONObject("usageMetadata")?.let { u ->
-                        promptTokens = u.optInt("promptTokenCount", promptTokens)
-                        completionTokens = u.optInt("candidatesTokenCount", completionTokens)
+        var attempt = 0
+        var lastError: Exception? = null
+        while (attempt < 2) {
+            attempt++
+            try {
+                httpClient.newCall(httpReq).execute().use { resp ->
+                    if (resp.code == 429 || resp.code == 503 || resp.code == 504) {
+                        val errBody = resp.body?.string().orEmpty().take(350)
+                        if (attempt < 2) {
+                            delay(parseRetryAfterMs(resp.header("Retry-After"), fallbackMs = 1_200L))
+                            lastError = IOException("Gemini API HTTP ${resp.code}: $errBody")
+                            return@use
+                        }
+                        throw IOException("Gemini API HTTP ${resp.code}: $errBody")
                     }
-                    val parts = obj.optJSONArray("candidates")
-                        ?.optJSONObject(0)
-                        ?.optJSONObject("content")
-                        ?.optJSONArray("parts")
-                    if (parts != null) {
-                        for (i in 0 until parts.length()) {
-                            val text = parts.getJSONObject(i).optString("text", "")
-                            if (text.isNotEmpty()) {
-                                buffer.append(text)
-                                emit(AiStreamEvent.Delta(text))
+                    if (!resp.isSuccessful) {
+                        throw IOException("Gemini API HTTP ${resp.code}: ${resp.body?.string()?.take(350)}")
+                    }
+                    val source = resp.body?.source() ?: throw IOException("Empty Gemini API response")
+                    val buffer = StringBuilder()
+                    var promptTokens = (request.prompt.length / 4).coerceAtLeast(1)
+                    var completionTokens = 0
+                    var verifiedUsage = false
+
+                    while (!source.exhausted()) {
+                        val line = source.readUtf8Line() ?: break
+                        if (!line.startsWith("data:")) continue
+                        val data = line.removePrefix("data:").trim()
+                        runCatching {
+                            val obj = JSONObject(data)
+                            obj.optJSONObject("usageMetadata")?.let { u ->
+                                if (u.has("promptTokenCount") || u.has("candidatesTokenCount")) {
+                                    promptTokens = u.optInt("promptTokenCount", promptTokens)
+                                    completionTokens = u.optInt("candidatesTokenCount", completionTokens)
+                                    verifiedUsage = true
+                                }
+                            }
+                            val parts = obj.optJSONArray("candidates")
+                                ?.optJSONObject(0)
+                                ?.optJSONObject("content")
+                                ?.optJSONArray("parts")
+                            if (parts != null) {
+                                for (i in 0 until parts.length()) {
+                                    val text = parts.getJSONObject(i).optString("text", "")
+                                    if (text.isNotEmpty()) {
+                                        buffer.append(text)
+                                        emit(AiStreamEvent.Delta(text))
+                                    }
+                                }
                             }
                         }
                     }
+                    val full = buffer.toString()
+                    if (completionTokens == 0 && full.isNotEmpty()) {
+                        completionTokens = (full.length / 4).coerceAtLeast(1)
+                        verifiedUsage = false
+                    }
+                    emit(
+                        AiStreamEvent.Completed(
+                            fullText = full,
+                            promptTokens = promptTokens,
+                            completionTokens = completionTokens,
+                            modelUsed = model,
+                            providerUsed = providerType,
+                            isVerifiedUsage = verifiedUsage
+                        )
+                    )
+                    return@flow
                 }
+            } catch (e: IOException) {
+                lastError = e
+                if (attempt >= 2) throw e
             }
-            val full = buffer.toString()
-            if (completionTokens == 0 && full.isNotEmpty()) completionTokens = (full.length / 4).coerceAtLeast(1)
-            emit(
-                AiStreamEvent.Completed(
-                    fullText = full,
-                    promptTokens = promptTokens,
-                    completionTokens = completionTokens,
-                    modelUsed = model,
-                    providerUsed = providerType
-                )
-            )
         }
+        throw (lastError ?: IOException("Gemini API request failed"))
     }.flowOn(Dispatchers.IO)
 
     override suspend fun discoverModels(apiKey: String): Result<List<DiscoveredModel>> =
@@ -462,10 +558,14 @@ class GeminiApiKeyAdapter(
                 while (page < 15) {
                     page++
                     val url = buildString {
-                        append("${providerType.baseUrl}/models?pageSize=1000&key=$apiKey")
+                        append("${providerType.baseUrl}/models?pageSize=1000")
                         if (!pageToken.isNullOrBlank()) append("&pageToken=$pageToken")
                     }
-                    val req = Request.Builder().url(url).get().build()
+                    val req = Request.Builder()
+                        .url(url)
+                        .header("x-goog-api-key", apiKey)
+                        .get()
+                        .build()
                     var nextToken: String? = null
                     httpClient.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) throw IOException("HTTP ${resp.code}: ${resp.body?.string()?.take(200)}")

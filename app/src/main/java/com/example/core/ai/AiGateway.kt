@@ -23,7 +23,8 @@ data class AiRequest(
     val stream: Boolean = true,
     val thinkingEffort: ThinkingEffort = ThinkingEffort.LOW,
     val freshContext: Boolean = false,
-    val taskTag: String? = null
+    val taskTag: String? = null,
+    val projectId: String? = null
 )
 
 sealed interface AiStreamEvent {
@@ -33,7 +34,8 @@ sealed interface AiStreamEvent {
         val promptTokens: Int,
         val completionTokens: Int,
         val modelUsed: String,
-        val providerUsed: AiProviderType
+        val providerUsed: AiProviderType,
+        val isVerifiedUsage: Boolean = false
     ) : AiStreamEvent
 }
 

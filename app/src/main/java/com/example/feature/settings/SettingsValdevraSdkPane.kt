@@ -155,6 +155,9 @@ internal fun SettingsValdevraSdkPane(
                     Text(
                         text = buildString {
                             append("Fast Codegen: ${codegenSummary.totalBuilds} build(s), ${codegenSummary.totalFilesGenerated} file(s)")
+                            if (codegenSummary.totalAutoRepairs > 0 || codegenSummary.totalSkeletonFiles > 0) {
+                                append(" · ${codegenSummary.totalAutoRepairs} repair(s), ${codegenSummary.totalSkeletonFiles} skeleton")
+                            }
                             if (codegenSummary.totalBuilds > 0) {
                                 append(" · ${codegenSummary.lastTier}")
                             }

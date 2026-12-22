@@ -142,6 +142,8 @@ class FirebaseGeminiAdapter : AiProviderAdapter {
             val buffer = StringBuilder()
             var promptTokens = (request.prompt.length / 4).coerceAtLeast(1)
             var completionTokens = 0
+            var verifiedPrompt = false
+            var verifiedCompletion = false
 
             if (chatHistory.isNotEmpty() && request.images.isEmpty()) {
                 val chat = model.startChat(history = chatHistory)
@@ -152,8 +154,14 @@ class FirebaseGeminiAdapter : AiProviderAdapter {
                         emit(AiStreamEvent.Delta(delta))
                     }
                     chunk.usageMetadata?.let { usage ->
-                        if (usage.promptTokenCount > 0) promptTokens = usage.promptTokenCount
-                        usage.candidatesTokenCount?.takeIf { it > 0 }?.let { completionTokens = it }
+                        if (usage.promptTokenCount > 0) {
+                            promptTokens = usage.promptTokenCount
+                            verifiedPrompt = true
+                        }
+                        usage.candidatesTokenCount?.takeIf { it > 0 }?.let {
+                            completionTokens = it
+                            verifiedCompletion = true
+                        }
                     }
                 }
             } else {
@@ -164,8 +172,14 @@ class FirebaseGeminiAdapter : AiProviderAdapter {
                         emit(AiStreamEvent.Delta(delta))
                     }
                     chunk.usageMetadata?.let { usage ->
-                        if (usage.promptTokenCount > 0) promptTokens = usage.promptTokenCount
-                        usage.candidatesTokenCount?.takeIf { it > 0 }?.let { completionTokens = it }
+                        if (usage.promptTokenCount > 0) {
+                            promptTokens = usage.promptTokenCount
+                            verifiedPrompt = true
+                        }
+                        usage.candidatesTokenCount?.takeIf { it > 0 }?.let {
+                            completionTokens = it
+                            verifiedCompletion = true
+                        }
                     }
                 }
             }
@@ -173,13 +187,15 @@ class FirebaseGeminiAdapter : AiProviderAdapter {
             val full = buffer.toString()
             if (completionTokens == 0 && full.isNotEmpty()) {
                 completionTokens = (full.length / 4).coerceAtLeast(1)
+                verifiedCompletion = false
             }
             return AiStreamEvent.Completed(
                 fullText = full,
                 promptTokens = promptTokens,
                 completionTokens = completionTokens,
                 modelUsed = usedModelName,
-                providerUsed = AiProviderType.FIREBASE_GEMINI
+                providerUsed = AiProviderType.FIREBASE_GEMINI,
+                isVerifiedUsage = verifiedPrompt && verifiedCompletion
             )
         }
 

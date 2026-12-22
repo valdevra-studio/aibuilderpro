@@ -1,0 +1,1158 @@
+ULTIMATE MASTER ENGINEERING PROMPT
+AIBUILDER PRO + VALDEVRA ANDROID STUDIO SDK
+Complete Native Android Agent Builder, Autonomous Code Generator, SDK and Development Ecosystem
+
+PART 1 — PRODUCT MISSION AND NON-NEGOTIABLE REQUIREMENTS
+1.1 Product mission
+Build AIBuilder Pro as a professional, fully native Android AI development environment powered by its own independent software development SDK:
+Valdevra Android Studio SDK
+Valdevra must provide a complete first-party platform for:
+Creating AI agents.
+Configuring agent behavior.
+Connecting AI models.
+Registering tools.
+Creating agent workflows.
+Coordinating multiple agents.
+Building autonomous coding systems.
+Generating complete Android applications.
+Editing existing applications.
+Debugging and repairing source code.
+Generating and executing tests.
+Managing project files.
+Validating software architecture.
+Managing builds.
+Inspecting application quality.
+Creating reusable extensions.
+Publishing reusable Android libraries.
+AIBuilder Pro must use Valdevra internally while allowing external Android developers to integrate its reusable SDK modules independently.
+The result must be a complete, integrated Android development ecosystem.
+1.2 Absolute native Android requirement
+100% NATIVE ANDROID ONLY. THIS REQUIREMENT HAS THE HIGHEST PRIORITY.
+All application functionality, SDK components, agent systems, generators, editors, plugins and extensions must be designed for Android.
+Mandatory technology:
+Kotlin.
+Android SDK.
+AndroidX.
+Jetpack Compose.
+Material 3.
+Kotlin Coroutines.
+Kotlin Flow.
+Kotlin Serialization.
+Gradle Kotlin DSL.
+Android-compatible Gradle plugins.
+Room.
+DataStore.
+WorkManager.
+Android Keystore.
+Android Storage Access Framework.
+Android native networking and platform APIs.
+Prohibited:
+React Native.
+Flutter.
+Ionic.
+Capacitor.
+Cordova.
+Kotlin Multiplatform.
+Compose Multiplatform.
+Node.js.
+npm.
+TypeScript.
+JavaScript application runtimes.
+WebView-based application functionality.
+Electron.
+External agent frameworks.
+External autonomous coding runtimes.
+Cross-platform application frameworks.
+Do not implement the application interface using HTML, CSS or JavaScript.
+Do not embed a web runtime to avoid implementing native Android functionality.
+Do not create a hybrid application.
+All user interfaces must use native Jetpack Compose components.
+All public SDK APIs must use native Kotlin interfaces.
+All reusable packages must be native Android libraries or Android-compatible JVM libraries, with Android-specific dependencies isolated in Android modules.
+Do not confuse native Android development with a requirement to eliminate Android's own platform libraries.
+
+PART 2 — COMPLETE SDK ARCHITECTURE
+2.1 Valdevra SDK design
+Create Valdevra as an independent, first-party modular SDK.
+It must not depend on AIBuilder Pro's UI or application-specific implementation.
+The SDK must expose stable interfaces that allow other Android applications to use its components.
+Design the SDK around:
+Core contracts.
+Runtime.
+Agent management.
+Agent orchestration.
+Model integrations.
+Tool execution.
+Workflow execution.
+Context management.
+Memory.
+Sessions.
+Artifacts.
+Events.
+Callbacks.
+Security.
+Plugin extensions.
+Code generation.
+Project management.
+Build integration.
+Testing.
+Diagnostics.
+Android persistence.
+Every module must have a clear responsibility and a documented public API.
+Avoid unnecessary fragmentation and circular dependencies.
+2.2 Proposed Gradle module structure
+valdevra-android-studio-sdk/
+│
+├── valdevra-bom/
+├── valdevra-core/
+├── valdevra-common/
+├── valdevra-runtime/
+├── valdevra-agent/
+├── valdevra-agent-builder/
+├── valdevra-agent-registry/
+├── valdevra-agent-templates/
+├── valdevra-agent-evaluation/
+├── valdevra-orchestrator/
+├── valdevra-task-engine/
+├── valdevra-planner/
+├── valdevra-workflow/
+├── valdevra-workflow-builder/
+├── valdevra-workflow-executor/
+│
+├── valdevra-model/
+├── valdevra-model-routing/
+├── valdevra-model-discovery/
+├── valdevra-provider-openai/
+├── valdevra-provider-anthropic/
+├── valdevra-provider-gemini/
+├── valdevra-provider-deepseek/
+├── valdevra-provider-mistral/
+├── valdevra-provider-xai/
+├── valdevra-provider-groq/
+├── valdevra-provider-openrouter/
+├── valdevra-provider-local/
+│
+├── valdevra-tools/
+├── valdevra-tool-builder/
+├── valdevra-tool-registry/
+├── valdevra-tool-executor/
+├── valdevra-mcp/
+├── valdevra-a2a/
+│
+├── valdevra-context/
+├── valdevra-memory/
+├── valdevra-session/
+├── valdevra-state/
+├── valdevra-artifact/
+├── valdevra-events/
+├── valdevra-callbacks/
+├── valdevra-hooks/
+│
+├── valdevra-plugins/
+├── valdevra-plugin-api/
+├── valdevra-plugin-registry/
+├── valdevra-plugin-security/
+│
+├── valdevra-codegen/
+├── valdevra-project/
+├── valdevra-project-index/
+├── valdevra-code-editor/
+├── valdevra-file-system/
+├── valdevra-code-analysis/
+├── valdevra-code-formatting/
+├── valdevra-code-refactoring/
+├── valdevra-debugging/
+├── valdevra-testing/
+├── valdevra-build/
+├── valdevra-preview/
+├── valdevra-git/
+│
+├── valdevra-security/
+├── valdevra-auth/
+├── valdevra-network/
+├── valdevra-storage/
+├── valdevra-persistence/
+├── valdevra-android/
+├── valdevra-android-ui/
+├── valdevra-android-background/
+├── valdevra-android-notifications/
+│
+├── valdevra-telemetry/
+├── valdevra-observability/
+├── valdevra-diagnostics/
+├── valdevra-benchmarks/
+├── valdevra-testing-kit/
+├── valdevra-gradle-plugin/
+│
+├── examples/
+├── samples/
+├── documentation/
+└── integration-tests/
+
+These are logical boundaries. Consolidate small or tightly coupled modules when that reduces build complexity.
+Do not create empty packages, unnecessary interfaces or modules that duplicate existing responsibilities.
+
+PART 3 — AGENT BUILDER STUDIO
+This is a core product capability.
+Create a complete native Agent Builder that allows users to create their own agents without manually programming the entire agent implementation.
+3.1 Agent creation
+Users must be able to:
+Create an agent.
+Name an agent.
+Add a description.
+Define its role.
+Configure instructions.
+Select an AI model.
+Select a provider.
+Configure temperature and supported generation parameters.
+Set response constraints.
+Configure context limits.
+Select tools.
+Configure permissions.
+Connect memory.
+Configure session behavior.
+Define input and output schemas.
+Set execution limits.
+Set retry behavior.
+Set timeout policies.
+Enable or disable delegation.
+Configure approval requirements.
+Save agent configurations.
+Duplicate agents.
+Import and export agent definitions.
+Version agents.
+Roll back to previous versions.
+3.2 Agent capability system
+Every agent must declare its capabilities.
+Examples:
+Code generation.
+Android architecture.
+Kotlin development.
+Jetpack Compose development.
+Database design.
+API integration.
+Testing.
+Debugging.
+Security analysis.
+Performance optimization.
+Documentation.
+Project planning.
+File operations.
+Workflow orchestration.
+Use capability-based agent selection rather than hardcoded agent names.
+3.3 Agent builder interface
+Create a native Compose-based visual agent editor.
+Include:
+Agent identity.
+Instructions editor.
+Model selector.
+Provider selector.
+Tool selector.
+Memory configuration.
+Context configuration.
+Permission configuration.
+Input schema editor.
+Output schema editor.
+Execution settings.
+Testing interface.
+Execution logs.
+Version history.
+Agent export.
+3.4 Agent testing laboratory
+Before activating an agent, allow users to test it.
+Support:
+Test prompts.
+Sample inputs.
+Structured test cases.
+Expected output schemas.
+Tool execution tests.
+Permission tests.
+Failure tests.
+Timeout tests.
+Model compatibility tests.
+Execution history.
+Result comparison.
+Agent evaluation reports.
+Do not mark an agent as validated simply because it returns a response.
+
+PART 4 — MULTI-AGENT ORCHESTRATION ENGINE
+Implement a complete autonomous multi-agent system.
+4.1 Master orchestrator
+The orchestrator must:
+Interpret the user's objective.
+Analyze project context.
+Define acceptance criteria.
+Break work into tasks.
+Build dependency graphs.
+Identify suitable agents.
+Assign responsibilities.
+Coordinate execution.
+Monitor progress.
+Handle failures.
+Resolve task dependencies.
+Track resources.
+Validate outcomes.
+Determine when the objective is complete.
+4.2 Agent delegation
+Support:
+Parent and child agents.
+Agent-to-agent tasks.
+Specialized delegation.
+Nested delegation.
+Parallel agent execution.
+Shared task context.
+Controlled result aggregation.
+Agent handoff.
+Agent cancellation.
+Agent failure recovery.
+Prevent uncontrolled delegation and infinite agent loops.
+4.3 Agent communication
+Implement:
+Typed messages.
+Task requests.
+Task responses.
+Agent status events.
+Structured results.
+Error messages.
+Approval requests.
+Delegation requests.
+Result validation.
+Message history.
+Avoid unnecessary full-context transmission between agents.
+4.4 Agent execution controls
+Support:
+Maximum concurrency.
+Priority scheduling.
+Execution budgets.
+Token budgets.
+Time limits.
+Cancellation.
+Checkpoints.
+Retry policies.
+Resource monitoring.
+Deadlock detection.
+Recovery.
+
+PART 5 — ADVANCED WORKFLOW BUILDER
+Build a visual native workflow designer.
+5.1 Workflow node types
+Include:
+Start.
+End.
+Agent.
+Model.
+Tool.
+Function.
+Condition.
+Router.
+Sequential.
+Parallel.
+Loop.
+Approval.
+Memory read.
+Memory write.
+Context retrieval.
+Project inspection.
+File operation.
+Code generation.
+Code analysis.
+Build.
+Test.
+Security scan.
+Quality review.
+Custom extension.
+5.2 Workflow capabilities
+Support:
+Visual node editing.
+Node connections.
+Execution ordering.
+Conditional branches.
+Parallel execution.
+Nested workflows.
+Reusable subflows.
+Variable mapping.
+Typed inputs and outputs.
+Workflow validation.
+Versioning.
+Import and export.
+Execution replay.
+Checkpointing.
+Recovery.
+Live execution status.
+5.3 Workflow validation
+Before running a workflow:
+Validate node configuration.
+Validate connections.
+Detect unreachable nodes.
+Detect missing required inputs.
+Detect invalid output mappings.
+Detect possible infinite loops.
+Detect circular dependencies.
+Check required permissions.
+Check model availability.
+Check tool availability.
+Display errors at the exact node requiring correction.
+
+PART 6 — MODEL AND PROVIDER MANAGEMENT
+Build a complete provider-independent model layer.
+6.1 Provider integrations
+Provide native Kotlin adapters for:
+OpenAI.
+Anthropic.
+Google Gemini.
+DeepSeek.
+Mistral.
+xAI.
+Groq.
+OpenRouter.
+Supported local inference through LiteRT-LM.
+Each adapter must be independently maintained and tested.
+6.2 Model discovery
+Implement:
+Provider connection.
+API key validation.
+Actual model discovery.
+Pagination.
+Model metadata.
+Capability detection.
+Context limits where documented.
+Supported modalities.
+Tool calling support.
+Structured output support.
+Streaming support.
+Availability status.
+Model selection.
+Model refresh.
+Provider-specific error reporting.
+Never invent model identifiers or claim support for unsupported features.
+6.3 Intelligent model routing
+Implement:
+Task complexity classification.
+Capability matching.
+Cost-aware routing.
+Quality-based routing.
+Context-aware selection.
+Fallback models.
+Escalation to stronger models.
+Provider health checks.
+User-defined model preferences.
+Per-project model settings.
+Prioritize quality while minimizing unnecessary token usage.
+6.4 Token and cost manager
+Track:
+Actual provider-reported input tokens.
+Actual provider-reported output tokens.
+Estimated tokens where actual usage is unavailable.
+Cached token usage where exposed.
+Model pricing configuration.
+Estimated request costs.
+Actual costs only where supported by reliable usage and pricing data.
+Per-agent usage.
+Per-task usage.
+Per-project usage.
+Usage limits.
+Budget alerts.
+Clearly distinguish estimates from verified usage.
+
+PART 7 — ADVANCED CONTEXT AND MEMORY SYSTEM
+Create an efficient context-management engine.
+7.1 Project indexing
+Index:
+Files.
+Directories.
+Kotlin classes.
+Functions.
+Interfaces.
+Imports.
+Gradle configuration.
+Android manifests.
+Resources.
+Navigation definitions.
+Database schemas.
+API definitions.
+Test files.
+Project dependencies.
+Support incremental updates when files change.
+Use native parsers and language tooling where available. Do not claim complete semantic analysis if only text-based indexing is implemented.
+7.2 Context retrieval
+Implement:
+File relevance ranking.
+Symbol search.
+Project structure retrieval.
+Task-specific context selection.
+Dependency-aware retrieval.
+Recent change retrieval.
+Error-context retrieval.
+Context deduplication.
+7.3 Memory types
+Support:
+Agent memory.
+Project memory.
+Session memory.
+Task memory.
+User-approved preferences.
+Technical decisions.
+Project architecture knowledge.
+Known issues.
+Verified implementation decisions.
+Include provenance, update time, expiration and deletion.
+Do not store secrets or sensitive credentials in ordinary memory.
+7.4 Context optimization
+Implement:
+Context budgeting.
+Context summarization.
+Conversation compaction.
+Relevant file selection.
+Duplicate information elimination.
+Incremental context updates.
+Prompt caching where providers support it.
+Retrieval caching.
+Never remove information necessary to satisfy acceptance criteria simply to reduce token usage.
+
+PART 8 — COMPLETE AUTONOMOUS ANDROID APP GENERATOR
+This is the primary purpose of Valdevra.
+The generator must be capable of generating full Android applications based on natural-language requirements.
+8.1 Project requirement analyzer
+Extract:
+Application purpose.
+User roles.
+Screens.
+Navigation.
+Features.
+User flows.
+Data models.
+APIs.
+Authentication.
+Permissions.
+Storage requirements.
+Background operations.
+Integrations.
+Security requirements.
+Performance requirements.
+Testing requirements.
+Identify missing information and ask targeted clarification questions when necessary.
+8.2 Android architecture generator
+Generate:
+Modular Gradle architecture.
+Clean Architecture layers.
+Feature modules.
+Kotlin packages.
+Compose screens.
+ViewModels.
+Domain models.
+Repositories.
+Data sources.
+Dependency injection.
+Navigation.
+Room entities.
+DAOs.
+Database migrations.
+DataStore.
+Networking.
+API clients.
+Background workers.
+Notifications.
+Manifest declarations.
+Resource files.
+Build configurations.
+Choose architecture according to project complexity instead of forcing the same structure onto every application.
+8.3 Application generation modes
+Provide:
+Quick generation: create a working foundation for smaller projects.
+Full generation: produce a complete implementation with architecture, UI, data, integrations and tests.
+Autonomous Pro generation: continue implementing tasks, repairing failures and validating requirements until completion or a real blocker.
+Modification mode: inspect an existing project and change only what is required.
+Refactoring mode: improve structure and maintainability while preserving behavior.
+Debug mode: investigate errors, identify causes and apply verified corrections.
+Optimization mode: analyze and improve performance, memory and resource usage.
+8.4 Native Android templates
+Include reusable templates for:
+Empty Compose application.
+Material 3 application.
+Multi-module application.
+Clean Architecture application.
+Offline-first application.
+REST API application.
+Authentication application.
+Database application.
+Firebase-integrated application where configured.
+Background worker application.
+Notification application.
+Media application.
+E-commerce application.
+Dashboard application.
+Chat application.
+AI-powered application.
+Templates must be maintained as real compilable project examples, not just text descriptions.
+
+PART 9 — SOURCE CODE GENERATION AND EDITING ENGINE
+9.1 File generation
+Support:
+Creating files.
+Updating files.
+Deleting files.
+Moving files.
+Renaming files.
+Directory management.
+Incremental patches.
+Multiple-file changes.
+File dependency analysis.
+Change tracking.
+Rollback.
+9.2 Code understanding
+Implement:
+Syntax-aware parsing where supported.
+Symbol indexing.
+Import analysis.
+Dependency analysis.
+Reference tracking.
+Code navigation.
+Diagnostics.
+Type-aware validation where compiler tooling is available.
+9.3 Editing features
+Provide:
+Kotlin syntax highlighting.
+Compose-aware editing.
+Code completion interfaces.
+Inline AI completion.
+Inline AI fix.
+Formatting.
+Refactoring.
+Rename symbol.
+Find references.
+Search and replace.
+Diff comparison.
+Undo and redo.
+Multiple tabs.
+Persistent editor state.
+9.4 Safe patch engine
+Every generated code change must:
+Identify affected files.
+Validate target paths.
+Preserve unrelated code.
+Apply an incremental patch.
+Check the resulting file.
+Record the change.
+Provide rollback capability.
+Trigger relevant validation.
+Avoid replacing complete files when a small, safe patch is sufficient.
+
+PART 10 — BUILD, COMPILATION AND EXECUTION ENGINE
+Implement Android project build orchestration.
+Support:
+Gradle project inspection.
+Gradle configuration validation.
+Dependency resolution.
+Kotlin compilation.
+Android resource processing.
+Manifest validation.
+APK generation.
+AAB generation.
+Signing configuration.
+Build variants.
+Build logs.
+Build error parsing.
+Build history.
+Build artifact management.
+Important Android execution constraint
+Do not assume a normal Android application can freely host a complete Android SDK, JDK, Gradle distribution and all build processes on every device.
+Implement an environment capability detector.
+Support:
+Native local building only when the required environment is available and permitted.
+Remote build integration through a clearly defined adapter.
+CI build integration.
+Build artifact downloading.
+Build verification.
+Clearly label where compilation actually happened.
+Never claim that an APK was generated, installed or executed without evidence.
+
+PART 11 — TESTING AND QUALITY ASSURANCE ENGINE
+Create an independent quality engine.
+11.1 Testing capabilities
+Generate and run:
+Kotlin unit tests.
+Repository tests.
+ViewModel tests.
+Compose UI tests.
+Instrumentation tests.
+API tests.
+Database tests.
+Integration tests.
+Regression tests.
+Security tests.
+Edge-case tests.
+11.2 Quality checks
+Evaluate:
+Requirement coverage.
+Missing functionality.
+Code correctness.
+Compilation errors.
+Test results.
+Architecture consistency.
+Dependency problems.
+Security risks.
+Performance issues.
+Accessibility.
+UI consistency.
+Resource usage.
+Error handling.
+Offline behavior where required.
+11.3 Independent verification
+The quality agent must independently evaluate the coding agent's results.
+Do not allow the same model-generated statement to serve as both implementation evidence and independent verification.
+Store:
+Test commands.
+Execution environment.
+Test output.
+Build output.
+Failed checks.
+Passed checks.
+Known limitations.
+Verification timestamps.
+Only report what was actually tested.
+
+PART 12 — DEBUGGING AND SELF-REPAIR ENGINE
+Implement an autonomous debugging loop.
+Required capabilities:
+Error detection.
+Stack trace analysis.
+Compiler error analysis.
+Android Logcat analysis.
+Root-cause identification.
+Related file discovery.
+Suggested repair.
+Automatic patch generation.
+Patch validation.
+Regression testing.
+Repair history.
+The debugging system must avoid endless retries.
+Use bounded repair cycles, task budgets and escalation when repeated repairs fail.
+Request user intervention when the problem cannot safely be resolved autonomously.
+
+PART 13 — SECURITY ENGINE
+Security must be part of the SDK core.
+Implement:
+Least-privilege permissions.
+Android Keystore integration.
+Credential encryption.
+Secret redaction.
+Secure networking.
+Project isolation.
+Agent permissions.
+Tool authorization.
+Plugin permissions.
+Input validation.
+Output validation.
+Prompt-injection defenses.
+File-operation authorization.
+Destructive-operation confirmation.
+Execution limits.
+Resource limits.
+Audit trails.
+Secure backups.
+Dependency security analysis.
+Treat model output, external API responses, imported files and plugin content as untrusted.
+Never permit a model to bypass security controls by requesting a tool directly.
+Never place API keys in generated source files or ordinary logs.
+
+PART 14 — PLUGIN AND PACKAGE ECOSYSTEM
+14.1 First-party plugin architecture
+Create a modular plugin system that supports:
+Plugin metadata.
+Plugin discovery.
+Plugin registration.
+Plugin configuration.
+Plugin lifecycle.
+Extension interfaces.
+Plugin versions.
+Dependency validation.
+Permission declarations.
+Plugin activation.
+Plugin deactivation.
+Plugin diagnostics.
+Plugin updates.
+Plugin compatibility.
+14.2 Plugin categories
+Model plugins
+New AI providers.
+Local inference.
+Model routing.
+Embeddings.
+Retrieval systems.
+Agent plugins
+Custom agent types.
+Agent templates.
+Specialized coding agents.
+Review agents.
+Development plugins
+Kotlin tools.
+Compose tools.
+Formatters.
+Linters.
+Debuggers.
+Testing tools.
+Architecture analyzers.
+Project plugins
+Templates.
+Scaffolding.
+Migration tools.
+Code generators.
+Integration plugins
+Git.
+GitHub.
+GitLab.
+REST.
+OpenAPI.
+MCP-compatible integrations.
+CI/CD.
+Cloud services.
+Quality plugins
+Security scanning.
+Performance analysis.
+Code review.
+Dependency auditing.
+Test coverage.
+Productivity plugins
+Snippets.
+Documentation.
+Export.
+Backup.
+Workflow templates.
+14.3 Native package distribution
+Create independently publishable Android-native libraries.
+Use:
+Maven Central.
+Google Maven where applicable.
+GitHub Packages.
+Other Maven-compatible repositories.
+Implement:
+Gradle Maven Publish.
+Signing.
+Sources JAR.
+Dokka documentation.
+POM metadata.
+Gradle module metadata.
+BOM.
+Semantic versioning.
+Release notes.
+Dependency constraints.
+API compatibility validation.
+Automated publishing workflows.
+Do not use npm or JavaScript package distribution.
+Do not claim packages are published before successful repository verification.
+
+PART 15 — OBSERVABILITY AND DEVELOPMENT ANALYTICS
+Create a complete native diagnostics system.
+Monitor:
+Agent execution.
+Workflow execution.
+Task progress.
+Model calls.
+Token consumption.
+Provider latency.
+Tool execution.
+File operations.
+Memory operations.
+Build operations.
+Test operations.
+Errors.
+Retries.
+Resource consumption.
+Provide:
+Structured logs.
+Event timelines.
+Execution traces.
+Metrics.
+Error reports.
+Performance reports.
+Project activity.
+Agent history.
+Exportable diagnostics.
+Never fabricate percentages or statistics.
+Do not expose private model reasoning. Show concise explanations, actual operations, tool activity and verification evidence.
+
+PART 16 — NATIVE AI BUILDER PRO INTERFACE
+Create a professional Jetpack Compose interface.
+Required screens:
+Chat.
+Project Manager.
+Agent Builder.
+Agent Registry.
+Agent Testing Lab.
+Workflow Builder.
+Model Manager.
+Provider Settings.
+Tool Manager.
+Plugin Manager.
+SDK Manager.
+Code Editor.
+File Explorer.
+Preview.
+Terminal.
+API Manager.
+Git Manager.
+Build Manager.
+Testing Center.
+Diagnostics.
+Memory Manager.
+Artifact Manager.
+Security Center.
+Usage and Cost Manager.
+Settings.
+Unified IDE workspace
+Persistent tabs:
+Editor.
+Files.
+Preview.
+Terminal.
+API.
+Git.
+Support:
+Icon-only navigation rail by default.
+Expandable navigation labels.
+Responsive layouts.
+Persistent project state.
+Agent execution status.
+Task progress.
+Approval requests.
+Build notifications.
+Test results.
+Error navigation.
+Use Material 3 and native Compose components throughout.
+
+PART 17 — DATA AND PERSISTENCE ARCHITECTURE
+Design storage according to data ownership and lifecycle.
+Use Room for structured persistent data where appropriate.
+Use DataStore for lightweight settings and configuration.
+Use Android Keystore for protected cryptographic material.
+Use the Storage Access Framework for user-selected external files.
+Implement:
+Database migrations.
+Transaction safety.
+Data integrity.
+Session persistence.
+Project persistence.
+Agent configuration persistence.
+Workflow persistence.
+Memory persistence.
+Artifact metadata.
+Execution history.
+Recovery checkpoints.
+Backup and restoration.
+Avoid storing large generated artifacts directly inside database records when file storage is more appropriate.
+
+PART 18 — PERFORMANCE AND DEVICE COMPATIBILITY
+Target a broad range of Android devices.
+Implement:
+Resource-aware scheduling.
+Bounded concurrency.
+Lazy loading.
+Streaming.
+Incremental rendering.
+Efficient database access.
+Efficient file indexing.
+Memory limits.
+Background task management.
+Cancellation of unused operations.
+Battery-aware scheduling.
+Storage monitoring.
+Low-memory recovery.
+Network resilience.
+Provide device capability detection.
+Do not require every feature to run simultaneously on low-end devices.
+Use graceful degradation and feature availability reporting.
+
+PART 19 — SDK DEVELOPER EXPERIENCE
+Valdevra must be usable by third-party Android developers.
+Provide:
+Public Kotlin APIs.
+Stable interfaces.
+Builder APIs.
+Configuration objects.
+Dependency injection integration points.
+Extension interfaces.
+Typed events.
+Typed results.
+Structured exceptions.
+Lifecycle APIs.
+Documentation.
+Sample applications.
+Testing utilities.
+Migration guides.
+Version compatibility information.
+Provide Gradle examples and clear installation instructions.
+Example conceptual API:
+val engine = Valdevra.builder(context)
+    .models(modelRegistry)
+    .agents(agentRegistry)
+    .tools(toolRegistry)
+    .memory(memoryStore)
+    .sessions(sessionStore)
+    .security(securityPolicy)
+    .build()
+
+val agent = ValdevraAgent.builder()
+    .name("AndroidCodingAgent")
+    .description("Builds and validates Android applications.")
+    .model(model)
+    .tools(projectTools)
+    .build()
+
+val result = engine.execute(
+    agent = agent,
+    input = "Create an Android application with authentication."
+)
+
+Example conceptual agent configuration:
+val codingAgent = AgentDefinition(
+    name = "KotlinCodingAgent",
+    capabilities = setOf(
+        AgentCapability.KOTLIN,
+        AgentCapability.COMPOSE,
+        AgentCapability.CODE_GENERATION,
+        AgentCapability.DEBUGGING
+    ),
+    permissions = projectPermissions,
+    model = selectedModel
+)
+
+These examples define the intended API style, not completed implementation.
+All public APIs must have documented input contracts, result types, error behavior, cancellation semantics and lifecycle requirements.
+
+PART 20 — ENGINEERING EXECUTION PLAN
+Build the system in controlled phases.
+Phase 1 — Foundation
+Inspect the existing application.
+Establish native-only dependency rules.
+Design Gradle architecture.
+Create SDK module boundaries.
+Define public interfaces.
+Establish testing infrastructure.
+Implement core configuration and lifecycle.
+Phase 2 — Agent infrastructure
+Agent definitions.
+Agent registry.
+Runtime.
+Tool engine.
+Event engine.
+Sessions.
+State management.
+Memory.
+Phase 3 — AI integrations
+Model interfaces.
+Provider adapters.
+Model discovery.
+Streaming.
+Tool calls.
+Usage tracking.
+Model routing.
+Phase 4 — Agent Builder
+Agent creation.
+Agent configuration.
+Tool selection.
+Permission management.
+Agent testing.
+Agent versioning.
+Phase 5 — Orchestration and workflows
+Task engine.
+Master orchestrator.
+Delegation.
+Parallel execution.
+Workflow graph.
+Checkpoints.
+Recovery.
+Phase 6 — Code generation
+Project analyzer.
+Architecture planner.
+Kotlin generator.
+Compose generator.
+File patching.
+Project indexing.
+Dependency management.
+Phase 7 — Development tools
+Editor.
+File explorer.
+Terminal.
+Git.
+API manager.
+Preview.
+Build integration.
+Phase 8 — Quality and repair
+Testing agent.
+Debugging agent.
+Security agent.
+Performance agent.
+Independent quality verification.
+Phase 9 — Plugins and distribution
+Plugin APIs.
+Plugin registry.
+Extension validation.
+Maven publications.
+BOM.
+Gradle plugin.
+SDK documentation.
+Phase 10 — Production readiness
+Integration tests.
+Device testing.
+Performance benchmarks.
+Security testing.
+Compatibility checks.
+Recovery testing.
+Release validation.
+Keep the application buildable throughout development.
+
+PART 21 — STRICT ACCEPTANCE CRITERIA
+The product is not complete until:
+Native architecture
+All application functionality is native Android.
+No prohibited cross-platform runtime is present.
+No npm or Node.js runtime is required.
+SDK modules use documented Kotlin APIs.
+Dependency boundaries are validated.
+SDK
+Valdevra initializes correctly.
+Agents can be created and configured.
+Agents can execute tools.
+Agents can delegate tasks.
+Workflows execute correctly.
+Memory and sessions persist.
+Checkpoints recover interrupted work.
+Plugins respect permissions.
+Public APIs are documented.
+Code generation
+Complete Android project structures can be generated.
+Generated source files are valid.
+Project modifications preserve unrelated functionality.
+Builds are verified where an actual build environment is available.
+Tests are executed where supported.
+Failures are diagnosed.
+Repairs are validated.
+Acceptance criteria are independently checked.
+Distribution
+Modules compile independently.
+Public artifacts contain correct metadata.
+Sources and documentation are available.
+Signing is configured.
+BOM compatibility is tested.
+Published artifacts resolve from the configured repository.
+Product quality
+Application stability is verified.
+Performance is measured.
+Security boundaries are tested.
+Device compatibility is assessed.
+Recovery mechanisms work.
+No fake success or fabricated statistics are displayed.
+
+FINAL DIRECTIVE
+Build AIBuilder Pro and Valdevra Android Studio SDK as a complete, independent, professional native Android development ecosystem.
+Valdevra must be more than an agent runtime. It must be a reusable Android SDK containing an agent builder, agent execution engine, workflow builder, autonomous orchestration, code generation, development tools, plugin framework, integrations, testing and quality systems.
+AIBuilder Pro must provide the complete visual environment for creating and managing these capabilities.
+Third-party Android developers must be able to integrate Valdevra through documented native Kotlin APIs and Maven-compatible packages.
+Prioritize correctness, quality, security, reliability, performance and maintainability over superficial feature count.
+Never create fake functionality.
+Never claim verification without evidence.
+Never sacrifice architecture quality for a quick demonstration.
+The objective is a complete, working, modular native Android SDK and application generator capable of producing reliable, maintainable and thoroughly verified Android applications.
+
+
+

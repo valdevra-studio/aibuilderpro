@@ -26,7 +26,9 @@ fun interface AiTelemetryListener {
         latencyMs: Long,
         success: Boolean,
         fallbackFromProviderId: String?,
-        errorMessage: String?
+        errorMessage: String?,
+        projectId: String?,
+        isVerifiedProviderUsage: Boolean
     )
 }
 
@@ -37,7 +39,8 @@ class UnifiedAiEngine(
     private val hardwareMonitor: HardwareMonitor,
     private val repository: StudioRepository,
     private val settingsPrefs: SettingsPreferences? = null,
-    overrideAdapters: Map<AiProviderType, AiProviderAdapter> = emptyMap()
+    overrideAdapters: Map<AiProviderType, AiProviderAdapter> = emptyMap(),
+    private val unhealthyProviderIdsProvider: () -> Set<String> = { emptySet() }
 ) {
     private val adapters: Map<AiProviderType, AiProviderAdapter> = mapOf(
         AiProviderType.FIREBASE_GEMINI to firebaseAdapter,
@@ -72,7 +75,8 @@ class UnifiedAiEngine(
         request: AiRequest,
         profile: ResourceProfile,
         autoFallback: Boolean,
-        respectRequestParams: Boolean = false
+        respectRequestParams: Boolean = false,
+        skipTelemetry: Boolean = false
     ): Flow<AiStreamEvent> = flow {
         val isOnline = hardwareMonitor.isOnline.value
         val startMs = System.currentTimeMillis()
@@ -89,7 +93,11 @@ class UnifiedAiEngine(
             } else {
                 request.copy(
                     systemInstruction = mergedSys,
-                    temperature = savedSettings.modelTemperature.toDouble(),
+                    temperature = if (request.jsonMode) {
+                        minOf(savedSettings.modelTemperature.toDouble(), 0.3)
+                    } else {
+                        savedSettings.modelTemperature.toDouble()
+                    },
                     maxTokens = if (request.jsonMode) maxOf(request.maxTokens, savedSettings.modelMaxTokens) else savedSettings.modelMaxTokens,
                     topP = savedSettings.modelTopP.toDouble(),
                     stream = savedSettings.modelStreamingEnabled,
@@ -137,7 +145,8 @@ class UnifiedAiEngine(
                 }
                 var lastErr: Exception? = null
                 var cloudSuccess: AiStreamEvent.Completed? = null
-                val maxAttempts = if (autoFallback) 2 else 1
+                val isKnownUnhealthy = provider.id in runCatching { unhealthyProviderIdsProvider() }.getOrDefault(emptySet())
+                val maxAttempts = if (autoFallback && !isKnownUnhealthy) 2 else 1
                 for (attempt in 1..maxAttempts) {
                     try {
                         cloudSuccess = runCloud(provider, configuredRequest.modelId)
@@ -184,16 +193,20 @@ class UnifiedAiEngine(
                 latencyMs = elapsed,
                 success = true
             )
-            telemetryListener?.onCallRecorded(
-                providerId = result.providerUsed.id,
-                modelId = result.modelUsed,
-                promptTokens = result.promptTokens.toLong(),
-                completionTokens = result.completionTokens.toLong(),
-                latencyMs = elapsed,
-                success = true,
-                fallbackFromProviderId = fallbackFrom,
-                errorMessage = null
-            )
+            if (!skipTelemetry) {
+                telemetryListener?.onCallRecorded(
+                    providerId = result.providerUsed.id,
+                    modelId = result.modelUsed,
+                    promptTokens = result.promptTokens.toLong(),
+                    completionTokens = result.completionTokens.toLong(),
+                    latencyMs = elapsed,
+                    success = true,
+                    fallbackFromProviderId = fallbackFrom,
+                    errorMessage = null,
+                    projectId = configuredRequest.projectId,
+                    isVerifiedProviderUsage = result.isVerifiedUsage
+                )
+            }
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -206,16 +219,20 @@ class UnifiedAiEngine(
                 latencyMs = elapsed,
                 success = false
             )
-            telemetryListener?.onCallRecorded(
-                providerId = provider.id,
-                modelId = configuredRequest.modelId,
-                promptTokens = 0L,
-                completionTokens = 0L,
-                latencyMs = elapsed,
-                success = false,
-                fallbackFromProviderId = fallbackFrom,
-                errorMessage = e.localizedMessage
-            )
+            if (!skipTelemetry) {
+                telemetryListener?.onCallRecorded(
+                    providerId = provider.id,
+                    modelId = configuredRequest.modelId,
+                    promptTokens = 0L,
+                    completionTokens = 0L,
+                    latencyMs = elapsed,
+                    success = false,
+                    fallbackFromProviderId = fallbackFrom,
+                    errorMessage = e.localizedMessage,
+                    projectId = configuredRequest.projectId,
+                    isVerifiedProviderUsage = false
+                )
+            }
             throw e
         }
     }
@@ -288,12 +305,17 @@ class UnifiedAiEngine(
                 maxTokens = 32,
                 stream = false
             )
+            val acc = StringBuilder()
             var output = ""
             withTimeout(20_000L) {
                 adapter.streamGenerate(testReq, key).collect { evt ->
-                    if (evt is AiStreamEvent.Completed) output = evt.fullText.trim()
+                    when (evt) {
+                        is AiStreamEvent.Delta -> acc.append(evt.text)
+                        is AiStreamEvent.Completed -> output = evt.fullText.ifBlank { acc.toString() }.trim()
+                    }
                 }
             }
+            val cleanedOutput = com.valdevra.sdk.codegen.ValdevraAutoRepair.stripReasoningTags(output).trim()
             val elapsed = System.currentTimeMillis() - startMs
             ProviderTestResult(
                 success = true,
@@ -301,7 +323,7 @@ class UnifiedAiEngine(
                 modelId = chosenModel,
                 latencyMs = elapsed,
                 message = "Connected to ${provider.displayName} ($chosenModel) in ${elapsed}ms",
-                sampleOutput = output.take(80)
+                sampleOutput = cleanedOutput.take(80)
             )
         } catch (ce: CancellationException) {
             throw ce

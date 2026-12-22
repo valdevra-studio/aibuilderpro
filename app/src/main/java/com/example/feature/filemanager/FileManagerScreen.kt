@@ -19,6 +19,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -271,6 +272,8 @@ fun FileManagerScreen(
     var moveNode by remember { mutableStateOf<WorkspaceFileNode?>(null) }
     var historyTargetPath by remember { mutableStateOf<String?>(null) }
     var historySnapshots by remember { mutableStateOf<List<FileVersionSnapshot>>(emptyList()) }
+    var deleteConfirmNode by remember { mutableStateOf<WorkspaceFileNode?>(null) }
+    var showBulkDeleteConfirm by remember { mutableStateOf(false) }
 
     suspend fun refresh() {
         nodes = storage.listFilesFlat(projectId)
@@ -349,7 +352,7 @@ fun FileManagerScreen(
     val allFolders = remember(nodes) { nodes.filter { it.isDirectory }.map { it.relativePath }.toSet() }
 
     Scaffold(
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        contentWindowInsets = if (embeddedInWorkspace) WindowInsets(0, 0, 0, 0) else WindowInsets.navigationBars,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             if (!embeddedInWorkspace) {
@@ -373,18 +376,7 @@ fun FileManagerScreen(
                         FileManagerActionIcons(
                             multiSelectMode = multiSelectMode,
                             selectedCount = selectedPaths.size,
-                            onDeleteSelected = {
-                                scope.launch {
-                                    selectedPaths.forEach { path ->
-                                        storage.deletePath(projectId, path)
-                                        onFileMutated(path)
-                                        repository.logAudit(projectId, "bulk_delete", path, "Deleted", "OK")
-                                    }
-                                    selectedPaths = emptySet()
-                                    multiSelectMode = false
-                                    refresh()
-                                }
-                            },
+                            onDeleteSelected = { showBulkDeleteConfirm = true },
                             onNewFile = { showNewFileDialog = true },
                             onNewFolder = { showNewFolderDialog = true },
                             onExportZip = { exportZipLauncher.launch("${projectId}.zip") }
@@ -416,18 +408,7 @@ fun FileManagerScreen(
                     FileManagerActionIcons(
                         multiSelectMode = multiSelectMode,
                         selectedCount = selectedPaths.size,
-                        onDeleteSelected = {
-                            scope.launch {
-                                selectedPaths.forEach { path ->
-                                    storage.deletePath(projectId, path)
-                                    onFileMutated(path)
-                                    repository.logAudit(projectId, "bulk_delete", path, "Deleted", "OK")
-                                }
-                                selectedPaths = emptySet()
-                                multiSelectMode = false
-                                refresh()
-                            }
-                        },
+                        onDeleteSelected = { showBulkDeleteConfirm = true },
                         onNewFile = { showNewFileDialog = true },
                         onNewFolder = { showNewFolderDialog = true },
                         onExportZip = { exportZipLauncher.launch("${projectId}.zip") }
@@ -593,14 +574,7 @@ fun FileManagerScreen(
                                 }
                             },
                             onAskAi = { onAskAiAboutFile(node.relativePath) },
-                            onDelete = {
-                                scope.launch {
-                                    storage.deletePath(projectId, node.relativePath)
-                                    onFileMutated(node.relativePath)
-                                    repository.logAudit(projectId, "delete_file", node.relativePath, "Deleted via File Manager", "OK")
-                                    refresh()
-                                }
-                            }
+                            onDelete = { deleteConfirmNode = node }
                         )
                     }
                 }
@@ -819,6 +793,71 @@ fun FileManagerScreen(
             },
             confirmButton = {
                 TextButton(onClick = { historyTargetPath = null }) { Text("Close") }
+            }
+        )
+    }
+
+    deleteConfirmNode?.let { target ->
+        AlertDialog(
+            onDismissRequest = { deleteConfirmNode = null },
+            title = { Text(if (target.isDirectory) "Delete folder?" else "Delete file?") },
+            text = {
+                Text(
+                    if (target.isDirectory) {
+                        "Delete '${target.relativePath}' and all files inside it? This cannot be undone."
+                    } else {
+                        "Delete '${target.relativePath}' from the workspace? This cannot be undone."
+                    }
+                )
+            },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        scope.launch {
+                            storage.deletePath(projectId, target.relativePath)
+                            onFileMutated(target.relativePath)
+                            repository.logAudit(projectId, "delete_file", target.relativePath, "Deleted via File Manager", "OK")
+                            deleteConfirmNode = null
+                            refresh()
+                            snackbarHostState.showSnackbar("Deleted ${target.relativePath}")
+                        }
+                    },
+                    modifier = Modifier.testTag("fm_confirm_delete_button")
+                ) { Text("Delete", color = RoseError) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteConfirmNode = null }) { Text("Cancel") }
+            }
+        )
+    }
+
+    if (showBulkDeleteConfirm) {
+        val count = selectedPaths.size
+        AlertDialog(
+            onDismissRequest = { showBulkDeleteConfirm = false },
+            title = { Text("Delete $count selected item(s)?") },
+            text = { Text("Selected files and folders (including any nested contents) will be permanently deleted.") },
+            confirmButton = {
+                TextButton(
+                    onClick = {
+                        scope.launch {
+                            selectedPaths.forEach { path ->
+                                storage.deletePath(projectId, path)
+                                onFileMutated(path)
+                                repository.logAudit(projectId, "bulk_delete", path, "Deleted", "OK")
+                            }
+                            selectedPaths = emptySet()
+                            multiSelectMode = false
+                            showBulkDeleteConfirm = false
+                            refresh()
+                            snackbarHostState.showSnackbar("Deleted $count item(s)")
+                        }
+                    },
+                    modifier = Modifier.testTag("fm_confirm_bulk_delete_button")
+                ) { Text("Delete All", color = RoseError) }
+            },
+            dismissButton = {
+                TextButton(onClick = { showBulkDeleteConfirm = false }) { Text("Cancel") }
             }
         )
     }

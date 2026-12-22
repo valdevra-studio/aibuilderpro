@@ -25,6 +25,7 @@ import com.example.core.storage.StaticAnalyzer
 import com.example.core.storage.WorkspaceStorage
 import com.valdevra.sdk.Valdevra
 import com.valdevra.sdk.artifacts.ArtifactKind
+import com.valdevra.sdk.codegen.CompactRepairIssue
 import com.valdevra.sdk.codegen.GenerationTier
 import com.valdevra.sdk.core.ValdevraResult
 import com.valdevra.sdk.hooks.LifecycleEventType
@@ -277,24 +278,50 @@ class AutonomousBuilderEngine(
         sessionKey: String,
         projectId: String,
         rawResponse: String,
+        fallbackTargetPath: String? = null,
         onFileWritten: (String, String) -> Unit = { _, _ -> }
     ): MutationApplySummary {
-        val parsedFiles = ProjectScaffolder.parseFileBlocks(rawResponse)
+        val parsedFiles = ProjectScaffolder.parseFileBlocks(rawResponse).ifEmpty {
+            valdevra?.codegen?.recoverMultipleFiles(rawResponse, fallbackTargetPath = null).orEmpty()
+        }.ifEmpty {
+            if (!fallbackTargetPath.isNullOrBlank()) {
+                valdevra?.codegen?.recoverMultipleFiles(rawResponse, fallbackTargetPath = fallbackTargetPath).orEmpty()
+            } else emptyList()
+        }
         val parsedPatches = ProjectScaffolder.parsePatchBlocks(rawResponse)
         val parsedDeletes = ProjectScaffolder.parseDeletePaths(rawResponse)
         val written = mutableListOf<String>()
         var patched = 0
         val patchedPaths = mutableListOf<String>()
         val deleted = mutableListOf<String>()
+        var repairsInBatch = 0
 
-        for ((path, body) in parsedFiles) {
+        for ((path, rawBody) in parsedFiles) {
             awaitIfPaused(sessionKey)
             val pathCheck = valdevra?.safePatchEngine?.validatePath(path)
             if (pathCheck is ValdevraResult.Failure) {
                 appendLog(sessionKey, "[BLOCKED] ${pathCheck.message}")
                 continue
             }
+            val repairOutcome = valdevra?.autoRepairFileContent(path, rawBody)
+            val body = repairOutcome?.content?.takeIf { it.isNotBlank() } ?: rawBody
+            if (repairOutcome != null && repairOutcome.wasRepaired) {
+                repairsInBatch++
+                appendLog(sessionKey, "[SDK-REPAIR] $path (${repairOutcome.appliedFixes.joinToString(", ")})")
+            }
             recordWrittenFile(sessionKey, projectId, path, body)
+            valdevra?.artifactRegistry?.registerContent(
+                projectId = projectId,
+                path = path,
+                kind = if (path.contains("/test/", ignoreCase = true) || path.endsWith("Test.kt", true)) {
+                    ArtifactKind.TEST
+                } else {
+                    ArtifactKind.SOURCE
+                },
+                content = body,
+                origin = "AutonomousBuilderEngine",
+                summary = if (repairOutcome?.wasRepaired == true) "Auto-repaired (${repairOutcome.appliedFixes.joinToString()})" else "Generated"
+            )
             onFileWritten(path, body)
             written.add(path)
             appendLog(sessionKey, "[WRITE] Updated $path (${body.length} chars)")
@@ -310,7 +337,10 @@ class AutonomousBuilderEngine(
             if (existing.isNotBlank()) {
                 val (updated, applied) = ProjectScaffolder.applyPatchHunks(existing, hunks)
                 if (applied > 0 && updated != existing) {
-                    val sanitized = ProCodeQualityValidator.sanitizeGeneratedFile(patchPath, updated)
+                    val sanitizedRaw = ProCodeQualityValidator.sanitizeGeneratedFile(patchPath, updated)
+                    val repairOutcome = valdevra?.autoRepairFileContent(patchPath, sanitizedRaw)
+                    val sanitized = repairOutcome?.content?.takeIf { it.isNotBlank() } ?: sanitizedRaw
+                    if (repairOutcome != null && repairOutcome.wasRepaired) repairsInBatch++
                     valdevra?.safePatchEngine?.applyPatch(
                         PatchRequest(
                             relativePath = patchPath,
@@ -330,8 +360,16 @@ class AutonomousBuilderEngine(
         }
         for (delPath in parsedDeletes) {
             awaitIfPaused(sessionKey)
+            val pathCheck = valdevra?.safePatchEngine?.validatePath(delPath)
+            if (pathCheck is ValdevraResult.Failure) {
+                appendLog(sessionKey, "[BLOCKED] ${pathCheck.message}")
+                continue
+            }
             recordDeletedFile(sessionKey, projectId, delPath)
             deleted.add(delPath)
+        }
+        if (repairsInBatch > 0) {
+            updateSession(sessionKey) { it.copy(autoRepairsCount = it.autoRepairsCount + repairsInBatch) }
         }
         return MutationApplySummary(
             filesWritten = written,
@@ -339,6 +377,36 @@ class AutonomousBuilderEngine(
             filesPatchedPaths = patchedPaths,
             filesDeleted = deleted
         )
+    }
+
+    internal suspend fun completeAndroidSkeletonIfApplicable(
+        sessionKey: String,
+        project: ProjectEntity,
+        framework: FrameworkType
+    ): Int {
+        if (framework != FrameworkType.KOTLIN_COMPOSE) return 0
+        val sdk = valdevra ?: return 0
+        val result = runCatching {
+            sdk.completeAndroidProjectSkeleton(project.id, project.name)
+        }.getOrNull() ?: return 0
+        if (result.totalChanges > 0) {
+            val total = storage.listSourcePaths(project.id).size
+            updateSession(sessionKey) { curr ->
+                curr.copy(
+                    filesCreated = curr.filesCreated + result.addedPaths.size,
+                    filesModified = curr.filesModified + result.updatedPaths.size,
+                    totalFiles = total,
+                    skeletonFilesCount = curr.skeletonFilesCount + result.totalChanges,
+                    generatedFilePaths = (curr.generatedFilePaths + result.addedPaths + result.updatedPaths).distinct()
+                )
+            }
+            appendLog(
+                sessionKey,
+                "[VALDEVRA-SKELETON] Completed ${result.addedPaths.size} missing / ${result.updatedPaths.size} updated Android Studio file(s)" +
+                    if (result.inferredDependencies.isNotEmpty()) " (deps: ${result.inferredDependencies.take(5).joinToString()})" else ""
+            )
+        }
+        return result.totalChanges
     }
 
     internal suspend fun runCombinedDiagnostics(
@@ -516,6 +584,7 @@ class AutonomousBuilderEngine(
                 loopPass = 1,
                 maxLoopPasses = effectiveMaxPasses,
                 isProEdition = loopGenerationEnabled,
+                codegenTierLabel = execProfile?.tier?.label.orEmpty(),
                 logs = listOf(
                     if (loopGenerationEnabled) {
                         "[PRO-LOOP] Starting autonomous Pro build (up to $effectiveMaxPasses verification passes) with ${provider.displayName} ($modelId)"
@@ -796,6 +865,8 @@ class AutonomousBuilderEngine(
                     else "Running static, cross-file & security checks..."
                 )
             }
+            // Zero-token Valdevra Android Studio project skeleton completion before static validation
+            completeAndroidSkeletonIfApplicable(sessionKey, project, plan.framework)
             var (diagnostics, qualityReport) = runCombinedDiagnostics(project.id, plan.framework)
             if (applyDeterministicAutoFixes(sessionKey, project.id, plan.framework, diagnostics).isNotEmpty()) {
                 val refreshedFix = runCombinedDiagnostics(project.id, plan.framework)
@@ -932,7 +1003,9 @@ class AutonomousBuilderEngine(
                     durationMs = buildDurationMs,
                     parallelBatches = execProfile?.maxParallelBatches ?: 1,
                     qualityScore = qualityReport.score,
-                    gatePassed = sdkGate?.gatePassed ?: (errors.isEmpty())
+                    gatePassed = sdkGate?.gatePassed ?: (errors.isEmpty()),
+                    autoRepairsApplied = finalState.autoRepairsCount,
+                    skeletonFilesAdded = finalState.skeletonFilesCount
                 )
                 valdevra.artifactRegistry.registerContent(
                     projectId = project.id,
@@ -942,8 +1015,9 @@ class AutonomousBuilderEngine(
                     origin = "AutonomousBuilderEngine",
                     summary = "Quality ${qualityReport.score}/100 · ${buildDurationMs}ms"
                 )
+                val sdk = valdevra
                 runCatching {
-                    valdevra?.memoryStore?.remember(
+                    sdk.memoryStore.remember(
                         scope = MemoryScope.ARCHITECTURE,
                         ownerId = project.id,
                         key = "project_stack_${project.id}",
@@ -975,14 +1049,14 @@ class AutonomousBuilderEngine(
         } catch (ce: CancellationException) {
             markCancelled(sessionKey)
             sdkSession?.let {
-                valdevra?.sessionManager?.checkpoint(it.id, status = ValdevraSessionStatus.CANCELLED)
+                valdevra.sessionManager.checkpoint(it.id, status = ValdevraSessionStatus.CANCELLED)
             }
             throw ce
         } catch (e: Exception) {
             Log.e(TAG, "Autonomous generation failed", e)
             val errMsg = e.localizedMessage ?: "Project generation failed"
             sdkSession?.let {
-                valdevra?.sessionManager?.checkpoint(
+                valdevra.sessionManager.checkpoint(
                     it.id,
                     status = ValdevraSessionStatus.FAILED,
                     metadataUpdate = mapOf("error" to errMsg.take(200))
@@ -1081,7 +1155,21 @@ class AutonomousBuilderEngine(
             )
         }
 
+        val modStartMs = System.currentTimeMillis()
+        val modExecProfile = valdevra?.codegen?.profileFor(
+            providerId = provider.id,
+            modelId = modelId,
+            isOffline = provider.isOffline,
+            isLowEndDevice = profile == ResourceProfile.LOW_END,
+            isProLoop = loopGenerationEnabled
+        )
         val sessionId = "mod_${UUID.randomUUID().toString().take(8)}"
+        valdevra?.eventBus?.emit(
+            type = LifecycleEventType.BUILD_STARTED,
+            subject = project.name,
+            detail = "Project modification (${framework.displayName}, tier=${modExecProfile?.tier?.label ?: "Standard"})",
+            projectId = project.id
+        )
         updateSession(sessionKey) {
             BuildProgressState(
                 sessionId = sessionId,
@@ -1097,7 +1185,8 @@ class AutonomousBuilderEngine(
                 isLoopMode = loopGenerationEnabled,
                 loopPass = 1,
                 maxLoopPasses = effectiveMaxPasses,
-                isProEdition = loopGenerationEnabled
+                isProEdition = loopGenerationEnabled,
+                codegenTierLabel = modExecProfile?.tier?.label.orEmpty()
             )
         }
 
@@ -1115,7 +1204,9 @@ class AutonomousBuilderEngine(
                     history = history,
                     modelId = modelId,
                     images = images,
-                    maxTokens = if (provider.isOffline) 3072 else 6144
+                    maxTokens = if (provider.isOffline) 3072 else 6144,
+                    projectId = project.id,
+                    taskTag = "autonomous_modify"
                 ),
                 profile = profile,
                 autoFallback = autoFallback
@@ -1127,6 +1218,10 @@ class AutonomousBuilderEngine(
                         onStreamDelta(fullText.toString())
                     }
                     is AiStreamEvent.Completed -> {
+                        if (fullText.isEmpty() && evt.fullText.isNotEmpty()) {
+                            fullText.append(evt.fullText)
+                            onStreamDelta(fullText.toString())
+                        }
                         updateSession(sessionKey) {
                             it.copy(
                                 tokensGenerated = it.tokensGenerated + evt.promptTokens + evt.completionTokens,
@@ -1160,6 +1255,7 @@ class AutonomousBuilderEngine(
             )
 
             updatePhase(sessionKey, "validate", PhaseState.IN_PROGRESS, "Running static & cross-file checks...")
+            completeAndroidSkeletonIfApplicable(sessionKey, project, framework)
             var (diags, modQuality) = runCombinedDiagnostics(project.id, framework)
             if (applyDeterministicAutoFixes(sessionKey, project.id, framework, diags).isNotEmpty()) {
                 val refreshedFix = runCombinedDiagnostics(project.id, framework)
@@ -1238,17 +1334,18 @@ class AutonomousBuilderEngine(
             }
 
             val totalUpdated = mutations.filesWritten.size + mutations.filesPatched
-            val cleanReply = ProjectScaffolder.stripDirectives(rawResponse)
-                .ifBlank {
-                    buildString {
-                        if (mutations.filesWritten.isNotEmpty()) {
-                            append("Updated ${mutations.filesWritten.size} file(s): ${mutations.filesWritten.joinToString()}.")
-                        }
-                        if (mutations.filesPatched > 0) append(" Patched ${mutations.filesPatched} file(s).")
-                        if (mutations.filesDeleted.isNotEmpty()) append(" Removed: ${mutations.filesDeleted.joinToString()}.")
-                        if (isEmpty() && totalUpdated == 0) append("No file mutations applied.")
+            val cleanReply = com.valdevra.sdk.codegen.ValdevraAutoRepair.stripReasoningTags(
+                ProjectScaffolder.stripDirectives(rawResponse)
+            ).ifBlank {
+                buildString {
+                    if (mutations.filesWritten.isNotEmpty()) {
+                        append("Updated ${mutations.filesWritten.size} file(s): ${mutations.filesWritten.joinToString()}.")
                     }
+                    if (mutations.filesPatched > 0) append(" Patched ${mutations.filesPatched} file(s).")
+                    if (mutations.filesDeleted.isNotEmpty()) append(" Removed: ${mutations.filesDeleted.joinToString()}.")
+                    if (isEmpty() && totalUpdated == 0) append("No file mutations applied.")
                 }
+            }
 
             val finalModState = progressForKey(sessionKey)
             val modReport = buildFinalReport(
@@ -1267,12 +1364,48 @@ class AutonomousBuilderEngine(
                 actionVerb = "Updated"
             )
             storage.writeInternalMeta(project.id, "report.md", modReport)
+            val modDurationMs = (System.currentTimeMillis() - modStartMs).coerceAtLeast(1L)
+            valdevra?.let { sdk ->
+                sdk.codegen.recordBuildCompleted(
+                    projectName = project.name,
+                    tier = modExecProfile?.tier ?: GenerationTier.PRO_CLOUD,
+                    filesGenerated = totalUpdated,
+                    durationMs = modDurationMs,
+                    parallelBatches = modExecProfile?.maxParallelBatches ?: 1,
+                    qualityScore = modQuality.score,
+                    gatePassed = errors == 0,
+                    autoRepairsApplied = finalModState.autoRepairsCount,
+                    skeletonFilesAdded = finalModState.skeletonFilesCount
+                )
+                sdk.artifactRegistry.registerContent(
+                    projectId = project.id,
+                    path = ".aibuilder_meta/report.md",
+                    kind = ArtifactKind.REPORT,
+                    content = modReport,
+                    origin = "AutonomousBuilderEngine/modify",
+                    summary = "Quality ${modQuality.score}/100 · ${modDurationMs}ms"
+                )
+                sdk.eventBus.emit(
+                    type = LifecycleEventType.BUILD_COMPLETED,
+                    subject = project.name,
+                    detail = "Modified $totalUpdated file(s) in ${modDurationMs}ms · Quality ${modQuality.score}/100",
+                    projectId = project.id,
+                    success = errors == 0
+                )
+            }
 
             Result.success(cleanReply to finalModState)
         } catch (ce: CancellationException) {
             markCancelled(sessionKey)
             throw ce
         } catch (e: Exception) {
+            valdevra?.eventBus?.emit(
+                type = LifecycleEventType.BUILD_FAILED,
+                subject = project.name,
+                detail = e.localizedMessage ?: "Modification failed",
+                projectId = project.id,
+                success = false
+            )
             updateSession(sessionKey) {
                 it.copy(
                     status = GenerationStatus.FAILED,
@@ -1315,7 +1448,21 @@ class AutonomousBuilderEngine(
         val existingPaths = storage.listSourcePaths(project.id)
         val existingSet = existingPaths.toSet()
         val missingSpecs = plan.files.filter { it.path !in existingSet }
+        val contStartMs = System.currentTimeMillis()
+        val contExecProfile = valdevra?.codegen?.profileFor(
+            providerId = provider.id,
+            modelId = modelId,
+            isOffline = provider.isOffline,
+            isLowEndDevice = profile == ResourceProfile.LOW_END,
+            isProLoop = loopGenerationEnabled
+        )
         val sessionId = "cont_${UUID.randomUUID().toString().take(8)}"
+        valdevra?.eventBus?.emit(
+            type = LifecycleEventType.BUILD_STARTED,
+            subject = project.name,
+            detail = "Continue build (${missingSpecs.size} missing file(s), tier=${contExecProfile?.tier?.label ?: "Standard"})",
+            projectId = project.id
+        )
 
         updateSession(sessionKey) {
             BuildProgressState(
@@ -1327,6 +1474,7 @@ class AutonomousBuilderEngine(
                 providerName = provider.displayName,
                 modelName = modelId,
                 frameworkName = framework.displayName,
+                codegenTierLabel = contExecProfile?.tier?.label.orEmpty(),
                 totalFiles = existingPaths.size,
                 estimatedRemainingOps = (missingSpecs.size + 2).coerceAtLeast(2),
                 buildStatusText = if (loopGenerationEnabled) "Pro Loop 1/$effectiveMaxPasses" else "Continuing",
@@ -1459,6 +1607,7 @@ class AutonomousBuilderEngine(
                     onFileWritten = { p, b -> existingContext[p] = b }
                 )
             }
+            completeAndroidSkeletonIfApplicable(sessionKey, project, framework)
             var (diagnostics, qualityReport) = runCombinedDiagnostics(project.id, framework)
             if (applyDeterministicAutoFixes(sessionKey, project.id, framework, diagnostics).isNotEmpty()) {
                 val refreshedFix = runCombinedDiagnostics(project.id, framework)
@@ -1549,6 +1698,35 @@ class AutonomousBuilderEngine(
                 actionVerb = "Continued"
             )
             storage.writeInternalMeta(project.id, "report.md", summary)
+            val contDurationMs = (System.currentTimeMillis() - contStartMs).coerceAtLeast(1L)
+            valdevra?.let { sdk ->
+                sdk.codegen.recordBuildCompleted(
+                    projectName = project.name,
+                    tier = contExecProfile?.tier ?: GenerationTier.PRO_CLOUD,
+                    filesGenerated = finalState.filesCreated + finalState.filesModified,
+                    durationMs = contDurationMs,
+                    parallelBatches = contExecProfile?.maxParallelBatches ?: 1,
+                    qualityScore = qualityReport.score,
+                    gatePassed = errors.isEmpty(),
+                    autoRepairsApplied = finalState.autoRepairsCount,
+                    skeletonFilesAdded = finalState.skeletonFilesCount
+                )
+                sdk.artifactRegistry.registerContent(
+                    projectId = project.id,
+                    path = ".aibuilder_meta/report.md",
+                    kind = ArtifactKind.REPORT,
+                    content = summary,
+                    origin = "AutonomousBuilderEngine/continue",
+                    summary = "Quality ${qualityReport.score}/100 · ${contDurationMs}ms"
+                )
+                sdk.eventBus.emit(
+                    type = LifecycleEventType.BUILD_COMPLETED,
+                    subject = project.name,
+                    detail = "Continued build in ${contDurationMs}ms · Quality ${qualityReport.score}/100",
+                    projectId = project.id,
+                    success = errors.isEmpty()
+                )
+            }
             onStreamSummary(summary)
             Result.success(summary to finalState)
         } catch (ce: CancellationException) {
@@ -1556,6 +1734,13 @@ class AutonomousBuilderEngine(
             throw ce
         } catch (e: Exception) {
             val errMsg = e.localizedMessage ?: "Continue build failed"
+            valdevra?.eventBus?.emit(
+                type = LifecycleEventType.BUILD_FAILED,
+                subject = project.name,
+                detail = errMsg,
+                projectId = project.id,
+                success = false
+            )
             updateSession(sessionKey) {
                 it.copy(
                     status = GenerationStatus.FAILED,
@@ -1638,6 +1823,13 @@ class AutonomousBuilderEngine(
                 symbolSummary = symbolMap,
                 qualitySummaryBullets = qualityReport.summaryBullets
             )
+            val auditProfile = valdevra?.codegen?.profileFor(
+                providerId = provider.id,
+                modelId = modelId,
+                isOffline = provider.isOffline,
+                isLowEndDevice = profile == ResourceProfile.LOW_END,
+                isProLoop = true
+            )
             val auditRaw = runCatching {
                 collectAiResponse(
                     sessionKey = sessionKey,
@@ -1647,10 +1839,15 @@ class AutonomousBuilderEngine(
                         systemInstruction = "You are a strict Pro-app QA architect. Output strictly valid JSON.",
                         modelId = modelId,
                         jsonMode = true,
-                        maxTokens = 4096
+                        temperature = auditProfile?.planTemperature ?: 0.1,
+                        maxTokens = auditProfile?.planMaxTokens ?: 4096,
+                        freshContext = auditProfile?.useFreshOfflineContext ?: provider.isOffline,
+                        taskTag = "autonomous_audit",
+                        projectId = project.id
                     ),
                     profile = profile,
-                    autoFallback = autoFallback
+                    autoFallback = autoFallback,
+                    respectRequestParams = auditProfile != null
                 )
             }.getOrDefault("")
 
@@ -1743,33 +1940,56 @@ class AutonomousBuilderEngine(
             .filter { (p, _) -> p !in targetPaths }
             .take(4)
 
-        val fixPrompt = buildString {
-            append("Fix these static & cross-file errors in '${project.name}' (${framework.displayName}, ${framework.language}):\n")
-            errors.take(10).forEach { err ->
-                append("- ${err.filePath}:${err.line} [${err.rule}] -> ${err.message}\n")
-            }
-            append("\n").append(ProjectScaffolder.proGuidelinesFor(framework)).append("\n")
-            if (dynamicFrameworkTemplatesEnabled) {
-                append(ProjectScaffolder.dynamicTemplateGuidanceFor(framework)).append("\n")
-            }
-            if (symbolSummary.isNotBlank()) {
-                append("\nWorkspace Indexed Symbols & Packages (match exact names):\n")
-                append(symbolSummary).append("\n")
-            }
-            if (neighborSnippets.isNotEmpty()) {
-                append("\nRelated neighboring modules for reference:\n")
-                neighborSnippets.forEach { (p, body) ->
-                    append("--- $p ---\n${body.take(1_600)}\n\n")
-                }
-            }
-            append("\nFiles needing repair:\n")
-            targetPaths.forEach { path ->
-                val fileBody = storage.readFile(project.id, path, maxChars = 4_200)
-                append("--- $path ---\n$fileBody\n\n")
-            }
-            append(
-                "Output corrected files inside <file path=\"...\">...</file> blocks, or targeted <patch path=\"...\"><search>...</search><replace>...</replace></patch> hunks."
+        val execProfile = valdevra?.codegen?.profileFor(
+            providerId = provider.id,
+            modelId = modelId,
+            isOffline = provider.isOffline,
+            isLowEndDevice = profile == ResourceProfile.LOW_END
+        )
+        val fileContentsMap = linkedMapOf<String, String>()
+        targetPaths.forEach { path ->
+            fileContentsMap[path] = storage.readFile(project.id, path, maxChars = 16_000)
+        }
+        val fixPrompt = if (valdevra != null && execProfile?.useCompactRepairWindow == true) {
+            valdevra.codegen.buildCompactRepairPrompt(
+                projectName = project.name,
+                frameworkDisplayName = framework.displayName,
+                issues = errors.take(10).map {
+                    CompactRepairIssue(it.filePath, it.line, it.rule, it.message)
+                },
+                files = fileContentsMap,
+                symbolSummary = symbolSummary,
+                usePatchOutput = execProfile.tier != GenerationTier.OFFLINE_SMALL
             )
+        } else {
+            buildString {
+                append("Fix these static & cross-file errors in '${project.name}' (${framework.displayName}, ${framework.language}):\n")
+                errors.take(10).forEach { err ->
+                    append("- ${err.filePath}:${err.line} [${err.rule}] -> ${err.message}\n")
+                }
+                append("\n").append(ProjectScaffolder.proGuidelinesFor(framework)).append("\n")
+                if (dynamicFrameworkTemplatesEnabled) {
+                    append(ProjectScaffolder.dynamicTemplateGuidanceFor(framework)).append("\n")
+                }
+                if (symbolSummary.isNotBlank()) {
+                    append("\nWorkspace Indexed Symbols & Packages (match exact names):\n")
+                    append(symbolSummary).append("\n")
+                }
+                if (neighborSnippets.isNotEmpty()) {
+                    append("\nRelated neighboring modules for reference:\n")
+                    neighborSnippets.forEach { (p, body) ->
+                        append("--- $p ---\n${body.take(1_600)}\n\n")
+                    }
+                }
+                append("\nFiles needing repair:\n")
+                targetPaths.forEach { path ->
+                    val fileBody = fileContentsMap[path].orEmpty().take(4_200)
+                    append("--- $path ---\n$fileBody\n\n")
+                }
+                append(
+                    "Output corrected files inside <file path=\"...\">...</file> blocks, or targeted <patch path=\"...\"><search>...</search><replace>...</replace></patch> hunks."
+                )
+            }
         }
         val fixText = collectAiResponse(
             sessionKey = sessionKey,
@@ -1778,12 +1998,17 @@ class AutonomousBuilderEngine(
                 prompt = fixPrompt,
                 systemInstruction = "Fix all reported errors completely while preserving cross-file imports and signatures. Emit <file> or <patch> blocks.",
                 modelId = modelId,
-                maxTokens = 6144
+                temperature = execProfile?.codeTemperature ?: 0.2,
+                maxTokens = execProfile?.maxOutputTokens ?: 6144,
+                freshContext = execProfile?.useFreshOfflineContext ?: provider.isOffline,
+                projectId = project.id,
+                taskTag = "autonomous_repair"
             ),
             profile = profile,
-            autoFallback = autoFallback
+            autoFallback = autoFallback,
+            respectRequestParams = execProfile != null
         )
-        applyResponseMutations(sessionKey, project.id, fixText)
+        applyResponseMutations(sessionKey, project.id, fixText, fallbackTargetPath = targetPaths.singleOrNull())
     }
 
     private suspend fun generateBatch(
@@ -1799,6 +2024,8 @@ class AutonomousBuilderEngine(
         isProEdition: Boolean = false,
         dynamicFrameworkTemplatesEnabled: Boolean = true,
         existingContext: Map<String, String> = emptyMap(),
+        isRetryAttempt: Boolean = false,
+        retryReason: String = "",
         onFileWritten: (String, String) -> Unit = { _, _ -> }
     ) {
         if (batch.isEmpty()) return
@@ -1811,14 +2038,18 @@ class AutonomousBuilderEngine(
         )
         val chunkSize = execProfile?.batchSize ?: if (provider.isOffline) 1 else if (profile == ResourceProfile.LOW_END) 2 else 3
         val parallelLanes = (execProfile?.maxParallelBatches ?: 1).coerceIn(1, 3)
+        val spacingMs = execProfile?.minRequestSpacingMs ?: 0L
         val groups = batch.chunked(chunkSize)
         val contextSnapshot = existingContext.toMap()
         val semaphore = Semaphore(parallelLanes)
         val writtenLock = Any()
 
         coroutineScope {
-            groups.map { group ->
+            groups.mapIndexed { groupIdx, group ->
                 async {
+                    if (spacingMs > 0L && groupIdx > 0) {
+                        delay(spacingMs * groupIdx.coerceAtMost(4))
+                    }
                     semaphore.withPermit {
                         awaitIfPaused(sessionKey)
                         val fileList = group.joinToString("\n") { "- ${it.path}: ${it.purpose}" }
@@ -1832,6 +2063,16 @@ class AutonomousBuilderEngine(
                         )
                         val maxContextItems = if (provider.isOffline) 2 else if (profile == ResourceProfile.LOW_END) 4 else 8
                         val maxSnippetChars = execProfile?.snippetCharsPerFile ?: if (profile == ResourceProfile.LOW_END) 1_200 else 1_800
+                        val rankedContext = if (valdevra != null) {
+                            valdevra.codegen.rankContextFiles(
+                                query = "$userPrompt ${group.joinToString(" ") { it.purpose }}",
+                                targetPaths = group.map { it.path },
+                                files = contextSnapshot,
+                                limit = maxContextItems
+                            )
+                        } else {
+                            contextSnapshot.entries.toList().takeLast(maxContextItems).map { it.key to it.value }
+                        }
 
                         val prompt = buildString {
                             append("Project: ${plan.projectName} (${plan.framework.displayName}, ${plan.framework.language})\n")
@@ -1853,24 +2094,32 @@ class AutonomousBuilderEngine(
                                 append("\nAlready generated symbols & packages (use exact names & imports):\n")
                                 append(symbolSummary).append("\n")
                             }
-                            if (contextSnapshot.isNotEmpty()) {
+                            if (rankedContext.isNotEmpty()) {
                                 append("\nRelevant existing project files:\n")
-                                contextSnapshot.entries.toList().takeLast(maxContextItems).forEach { (p, body) ->
+                                rankedContext.forEach { (p, body) ->
                                     append("--- $p ---\n").append(body.take(maxSnippetChars)).append("\n\n")
                                 }
                             }
                             append("\nGenerate complete, production-ready code for ONLY these files:\n$fileList\n\n")
                             append(
-                                valdevra?.codegen?.buildCompactFileDirective(
-                                    targetPaths = group.map { it.path },
-                                    language = plan.framework.language,
-                                    tier = execProfile?.tier ?: GenerationTier.PRO_CLOUD
-                                ) ?: """
-                                    Format EVERY file strictly as:
-                                    <file path="exact/relative/path.ext">
-                                    ...complete valid file contents without markdown fences...
-                                    </file>
-                                """.trimIndent()
+                                if (isRetryAttempt && group.size == 1 && valdevra != null) {
+                                    valdevra.codegen.buildRetryDirective(
+                                        targetPath = group.first().path,
+                                        language = plan.framework.language,
+                                        failureReason = retryReason.ifBlank { "omitted in multi-file batch" }
+                                    )
+                                } else {
+                                    valdevra?.codegen?.buildCompactFileDirective(
+                                        targetPaths = group.map { it.path },
+                                        language = plan.framework.language,
+                                        tier = execProfile?.tier ?: GenerationTier.PRO_CLOUD
+                                    ) ?: """
+                                        Format EVERY file strictly as:
+                                        <file path="exact/relative/path.ext">
+                                        ...complete valid file contents without markdown fences...
+                                        </file>
+                                    """.trimIndent()
+                                }
                             )
                         }
 
@@ -1885,10 +2134,11 @@ class AutonomousBuilderEngine(
                                     "You are a senior ${plan.framework.language} engineer. Write clean, complete, compilable, cohesive code with zero placeholders."
                                 },
                                 modelId = modelId,
-                                temperature = execProfile?.codeTemperature ?: 0.25,
+                                temperature = if (isRetryAttempt) 0.1 else (execProfile?.codeTemperature ?: 0.25),
                                 maxTokens = execProfile?.maxOutputTokens ?: if (provider.isOffline) 2048 else 6144,
                                 freshContext = execProfile?.useFreshOfflineContext ?: provider.isOffline,
-                                taskTag = "autonomous_batch"
+                                taskTag = if (isRetryAttempt) "autonomous_retry" else "autonomous_batch",
+                                projectId = project.id
                             ),
                             profile = profile,
                             autoFallback = autoFallback,
@@ -1898,24 +2148,17 @@ class AutonomousBuilderEngine(
                         val safeCallback: (String, String) -> Unit = { p, b ->
                             synchronized(writtenLock) { onFileWritten(p, b) }
                         }
-                        val mutations = applyResponseMutations(sessionKey, project.id, response, safeCallback)
+                        val mutations = applyResponseMutations(
+                            sessionKey = sessionKey,
+                            projectId = project.id,
+                            rawResponse = response,
+                            fallbackTargetPath = group.singleOrNull()?.path,
+                            onFileWritten = safeCallback
+                        )
                         val writtenPaths = (mutations.filesWritten + mutations.filesPatchedPaths).toMutableSet()
-                        if (!mutations.hasAnyMutation && group.size == 1 && response.isNotBlank()) {
-                            val singlePath = group.first().path
-                            val pathCheck = valdevra?.safePatchEngine?.validatePath(singlePath)
-                            if (pathCheck !is ValdevraResult.Failure) {
-                                val recovered = valdevra?.codegen?.recoverSingleFileContent(response) ?: response
-                                val sanitized = ProCodeQualityValidator.sanitizeGeneratedFile(singlePath, recovered)
-                                if (sanitized.isNotBlank()) {
-                                    recordWrittenFile(sessionKey, project.id, singlePath, sanitized)
-                                    safeCallback(singlePath, sanitized)
-                                    writtenPaths.add(singlePath)
-                                }
-                            }
-                        }
 
-                        // Retry any files in a multi-file batch that the model omitted
-                        if (group.size > 1) {
+                        // Retry any files in a multi-file batch that the model omitted (max 1 focused retry)
+                        if (!isRetryAttempt && group.size > 1) {
                             val missingFromGroup = group.filter { it.path !in writtenPaths }
                             for (missingSpec in missingFromGroup) {
                                 awaitIfPaused(sessionKey)
@@ -1933,6 +2176,8 @@ class AutonomousBuilderEngine(
                                     isProEdition = isProEdition,
                                     dynamicFrameworkTemplatesEnabled = dynamicFrameworkTemplatesEnabled,
                                     existingContext = contextSnapshot,
+                                    isRetryAttempt = true,
+                                    retryReason = "omitted from multi-file batch",
                                     onFileWritten = safeCallback
                                 )
                             }
@@ -1961,6 +2206,9 @@ class AutonomousBuilderEngine(
             when (evt) {
                 is AiStreamEvent.Delta -> sb.append(evt.text)
                 is AiStreamEvent.Completed -> {
+                    if (sb.isEmpty() && evt.fullText.isNotEmpty()) {
+                        sb.append(evt.fullText)
+                    }
                     updateSession(sessionKey) { curr ->
                         curr.copy(
                             tokensGenerated = curr.tokensGenerated + evt.promptTokens + evt.completionTokens,
@@ -2000,6 +2248,9 @@ class AutonomousBuilderEngine(
         }
         if (syncedEndpoints > 0 || syncedEnvCount > 0) {
             append("• **Workspace sync:** $syncedEndpoints API route(s), $syncedEnvCount env key(s)\n")
+        }
+        if (finalState.autoRepairsCount > 0 || finalState.skeletonFilesCount > 0) {
+            append("• **Valdevra Zero-Token Acceleration:** ${finalState.autoRepairsCount} auto-repair(s), ${finalState.skeletonFilesCount} Android skeleton file(s)\n")
         }
         append("• **Tokens used:** ${finalState.tokensGenerated}\n")
         append("• **Validation:** $errorsCount errors, $warningsCount warnings\n")

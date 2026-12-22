@@ -97,14 +97,7 @@ object ProLoopVerifier {
     }
 
     fun parseAuditResponse(raw: String): LoopAuditResult {
-        val cleaned = raw.trim()
-            .removePrefix("```json")
-            .removePrefix("```")
-            .removeSuffix("```")
-            .trim()
-        val start = cleaned.indexOf('{')
-        val end = cleaned.lastIndexOf('}')
-        val slice = if (start >= 0 && end > start) cleaned.substring(start, end + 1) else cleaned
+        val slice = com.valdevra.sdk.codegen.ValdevraCodegenEngine().extractJsonObject(raw)
 
         return runCatching {
             val obj = JSONObject(slice)

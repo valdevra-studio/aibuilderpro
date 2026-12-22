@@ -1140,7 +1140,9 @@ class ChatViewModel(
                             systemInstruction = "You are AIBuilder Pro, a native Android AI software engineering studio. Help the user plan, design, or build any software application concisely and accurately.",
                             history = history,
                             modelId = modelId,
-                            images = attachedImages
+                            images = attachedImages,
+                            taskTag = "chat",
+                            projectId = _uiState.value.contextProjectId
                         ),
                         profile = currentSettings.resourceProfile,
                         autoFallback = currentSettings.autoFallbackEnabled
@@ -1151,6 +1153,10 @@ class ChatViewModel(
                                 updateConvStream(convId) { it.copy(streamingReplyText = replyBuffer.toString()) }
                             }
                             is AiStreamEvent.Completed -> {
+                                if (replyBuffer.isEmpty() && evt.fullText.isNotEmpty()) {
+                                    replyBuffer.append(evt.fullText)
+                                    updateConvStream(convId) { it.copy(streamingReplyText = replyBuffer.toString()) }
+                                }
                                 usedModel = evt.modelUsed
                                 usedProvider = evt.providerUsed
                                 totalTokens = evt.promptTokens + evt.completionTokens

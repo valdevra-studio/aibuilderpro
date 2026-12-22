@@ -16,6 +16,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -108,6 +109,7 @@ fun ApiManagerScreen(
     var activeEnv by remember { mutableStateOf("Development") }
     var editingEndpoint by remember { mutableStateOf<ApiEndpointEntity?>(null) }
     var editingEnvVar by remember { mutableStateOf<EnvVariableEntity?>(null) }
+    var deleteEndpointConfirm by remember { mutableStateOf<ApiEndpointEntity?>(null) }
     var showCurlImportDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(pendingDraft) {
@@ -136,7 +138,7 @@ fun ApiManagerScreen(
     }
 
     Scaffold(
-        contentWindowInsets = WindowInsets(0, 0, 0, 0),
+        contentWindowInsets = if (embeddedInWorkspace) WindowInsets(0, 0, 0, 0) else WindowInsets.navigationBars,
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
             if (!embeddedInWorkspace) {
@@ -245,8 +247,11 @@ fun ApiManagerScreen(
             }
 
             if (selectedTab == 0) {
-                val filteredEndpoints = endpoints.filter {
-                    it.environment == activeEnv || endpoints.none { e -> e.environment == activeEnv }
+                val hasEndpointsInActiveEnv = endpoints.any { it.environment == activeEnv }
+                val filteredEndpoints = if (hasEndpointsInActiveEnv) {
+                    endpoints.filter { it.environment == activeEnv }
+                } else {
+                    endpoints
                 }
                 if (filteredEndpoints.isEmpty()) {
                     Column(
@@ -266,6 +271,25 @@ fun ApiManagerScreen(
                         contentPadding = PaddingValues(16.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
+                        if (!hasEndpointsInActiveEnv) {
+                            item {
+                                Surface(
+                                    shape = MaterialTheme.shapes.small,
+                                    color = AmberWarning.copy(alpha = 0.12f),
+                                    border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.45f)),
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .testTag("api_env_fallback_banner")
+                                ) {
+                                    Text(
+                                        text = "No endpoints saved specifically for $activeEnv yet — showing all ${endpoints.size} endpoint(s).",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = AmberWarning,
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)
+                                    )
+                                }
+                            }
+                        }
                         items(filteredEndpoints, key = { it.id }) { ep ->
                             Surface(
                                 modifier = Modifier
@@ -313,7 +337,7 @@ fun ApiManagerScreen(
                                         }) {
                                             Icon(Icons.Rounded.ContentCopy, contentDescription = "Duplicate endpoint", tint = ElectricCyan)
                                         }
-                                        IconButton(onClick = { scope.launch { repository.deleteEndpoint(ep.id) } }) {
+                                        IconButton(onClick = { deleteEndpointConfirm = ep }) {
                                             Icon(Icons.Rounded.Delete, contentDescription = "Delete", tint = RoseError)
                                         }
                                     }
@@ -493,8 +517,9 @@ fun ApiManagerScreen(
                 }
             },
             confirmButton = {
-                TextButton(onClick = {
-                    if (key.isNotBlank()) {
+                TextButton(
+                    enabled = key.isNotBlank(),
+                    onClick = {
                         scope.launch {
                             repository.upsertEnvVar(
                                 initialVar.copy(
@@ -505,10 +530,31 @@ fun ApiManagerScreen(
                             )
                             editingEnvVar = null
                         }
-                    }
-                }) { Text("Save") }
+                    },
+                    modifier = Modifier.testTag("save_env_var_button")
+                ) { Text("Save") }
             },
             dismissButton = { TextButton(onClick = { editingEnvVar = null }) { Text("Cancel") } }
+        )
+    }
+
+    deleteEndpointConfirm?.let { ep ->
+        AlertDialog(
+            onDismissRequest = { deleteEndpointConfirm = null },
+            title = { Text("Delete endpoint?") },
+            text = { Text("Remove '${ep.name}' (${ep.method} ${ep.url}) from ${ep.environment}?") },
+            confirmButton = {
+                TextButton(onClick = {
+                    scope.launch {
+                        repository.deleteEndpoint(ep.id)
+                        deleteEndpointConfirm = null
+                        snackbarHostState.showSnackbar("Deleted ${ep.name}")
+                    }
+                }) { Text("Delete", color = RoseError) }
+            },
+            dismissButton = {
+                TextButton(onClick = { deleteEndpointConfirm = null }) { Text("Cancel") }
+            }
         )
     }
 }
@@ -684,7 +730,7 @@ private fun EndpointTesterDialog(
                                 isRunning = false
                             }
                         },
-                        enabled = !isRunning
+                        enabled = !isRunning && state.url.isNotBlank()
                     ) {
                         Icon(Icons.Rounded.PlayArrow, contentDescription = null, modifier = Modifier.size(16.dp))
                         Spacer(Modifier.width(4.dp))

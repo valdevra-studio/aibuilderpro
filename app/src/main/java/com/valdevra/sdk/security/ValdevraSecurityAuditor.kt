@@ -200,9 +200,10 @@ object ValdevraSecurityAuditor {
                 val lineNo = idx + 1
                 secretRules.forEach { (label, regex, fix) ->
                     if (regex.containsMatchIn(lineText)) {
+                        val ruleSlug = label.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
                         findings.add(
                             SecurityFinding(
-                                id = "secret_${path.hashCode()}_$lineNo",
+                                id = "secret_${ruleSlug}_${path.hashCode()}_$lineNo",
                                 severity = SecuritySeverity.CRITICAL,
                                 category = "Secret Exposure",
                                 filePath = path,

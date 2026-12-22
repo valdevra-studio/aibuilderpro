@@ -1267,12 +1267,12 @@ class ContinuousGenerationAcceptanceTest {
                 Shadows.shadowOf(Looper.getMainLooper()).idle()
                 found = runCatching {
                     composeTestRule.onNodeWithText("cgen_term_inspect", substring = true).assertIsDisplayed()
+                    composeTestRule.onNodeWithText("Build API", substring = true).assertIsDisplayed()
                     true
                 }.getOrDefault(false)
                 if (!found) Thread.sleep(30L)
             }
-            assertTrue("Expected terminal 'continuous' output to display session details", found)
-            composeTestRule.onNodeWithText("Build API", substring = true).assertIsDisplayed()
+            assertTrue("Expected terminal 'continuous' output to display session details and task title", found)
         } finally {
             composeTestRule.waitForIdle()
             Shadows.shadowOf(Looper.getMainLooper()).idle()
