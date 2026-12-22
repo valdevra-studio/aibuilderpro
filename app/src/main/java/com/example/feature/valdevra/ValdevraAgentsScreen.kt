@@ -754,6 +754,7 @@ private fun AgentTestingLabTab(
     onMessage: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
     var isRunning by remember { mutableStateOf(false) }
     var testCases by remember {
         mutableStateOf(
@@ -871,6 +872,17 @@ private fun AgentTestingLabTab(
                                     }
                                 }
                             }
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(r.exportMarkdownReport(valdevra.securityPolicy::redactSecrets)))
+                                onMessage("Evaluation report copied to clipboard")
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("agent_lab_copy_report_button")
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Copy Eval Report MD")
                         }
                     }
                 }

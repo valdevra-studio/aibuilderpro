@@ -178,4 +178,32 @@ class ValdevraMemoryStore(
         _entries.update { it.filterNot { e -> e.isExpired(now) } }
         return expiredCount
     }
+
+    fun exportMarkdownReport(ownerIdFilter: String? = null): String {
+        val now = System.currentTimeMillis()
+        val active = _entries.value
+            .filter { !it.isExpired(now) && (ownerIdFilter == null || it.ownerId == ownerIdFilter || it.ownerId == "global") }
+            .sortedWith(compareBy<ValdevraMemoryEntry> { it.scope.ordinal }.thenByDescending { it.updatedAt })
+        return buildString {
+            appendLine("# Valdevra Scoped Memory Snapshot")
+            appendLine()
+            appendLine("- **Entries:** ${active.size}")
+            if (ownerIdFilter != null) appendLine("- **Owner Filter:** `$ownerIdFilter` (+ `global`)")
+            appendLine()
+            if (active.isEmpty()) {
+                appendLine("_No active memory entries._")
+            } else {
+                active.groupBy { it.scope }.forEach { (scope, items) ->
+                    appendLine("## ${scope.label} (${items.size})")
+                    items.forEach { e ->
+                        val safeKey = securityPolicy.redactSecrets(e.key)
+                        val safeContent = securityPolicy.redactSecrets(e.content.replace('\n', ' '))
+                        val tagStr = if (e.tags.isNotEmpty()) " [${e.tags.joinToString()}]" else ""
+                        appendLine("- **$safeKey** (`${e.ownerId}` · via `${e.provenance}`$tagStr): $safeContent")
+                    }
+                    appendLine()
+                }
+            }
+        }.trim()
+    }
 }

@@ -32,6 +32,7 @@ import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowLeft
 import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.outlined.CloudQueue
+import androidx.compose.material.icons.outlined.Extension
 import androidx.compose.material.icons.outlined.Memory
 import androidx.compose.material.icons.outlined.Security
 import androidx.compose.material.icons.outlined.Tune
@@ -39,6 +40,7 @@ import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.Cloud
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.FileUpload
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Security
@@ -107,6 +109,7 @@ enum class SettingsNavSection(
 ) {
     CLOUD_AI("Cloud AI", Icons.Rounded.Cloud, Icons.Outlined.CloudQueue, "settings_nav_cloud_ai"),
     OFFLINE_AI("Offline AI", Icons.Rounded.Memory, Icons.Outlined.Memory, "settings_nav_offline_ai"),
+    VALDEVRA_SDK("Valdevra SDK", Icons.Rounded.Extension, Icons.Outlined.Extension, "settings_nav_valdevra_sdk"),
     DEVICE("Device", Icons.Rounded.Tune, Icons.Outlined.Tune, "settings_nav_device"),
     SECURITY("Security", Icons.Rounded.Security, Icons.Outlined.Security, "settings_nav_security")
 }
@@ -120,6 +123,10 @@ fun SettingsScreen(
     aiEngine: UnifiedAiEngine,
     offlineEngine: LiteRtOfflineEngine,
     repository: StudioRepository,
+    valdevra: com.valdevra.sdk.Valdevra? = null,
+    onOpenAgentBuilder: () -> Unit = {},
+    onOpenWorkflowBuilder: () -> Unit = {},
+    onOpenValdevraEcosystem: () -> Unit = {},
     onBack: () -> Unit
 ) {
     val context = LocalContext.current
@@ -626,6 +633,20 @@ fun SettingsScreen(
                                 }
                             }
                         }
+                    }
+
+                    SettingsNavSection.VALDEVRA_SDK -> {
+                        SettingsValdevraSdkPane(
+                            valdevra = valdevra,
+                            remoteBuildUrl = settings.remoteBuildServerUrl,
+                            activeProjectId = settings.activeProjectId,
+                            onOpenAgentBuilder = onOpenAgentBuilder,
+                            onOpenWorkflowBuilder = onOpenWorkflowBuilder,
+                            onOpenValdevraEcosystem = onOpenValdevraEcosystem,
+                            onCopied = { label ->
+                                scope.launch { snackbarHostState.showSnackbar("Copied $label") }
+                            }
+                        )
                     }
 
                     SettingsNavSection.SECURITY -> {

@@ -21,11 +21,25 @@ import com.valdevra.sdk.agent.InMemoryValdevraAgentBackend
 import com.valdevra.sdk.agent.ValdevraAgentBackend
 import com.valdevra.sdk.agent.ValdevraAgentEvaluator
 import com.valdevra.sdk.agent.ValdevraAgentRegistry
-import com.valdevra.sdk.build.RemoteBuildAdapter
-import com.valdevra.sdk.build.RemoteBuildRequest
-import com.valdevra.sdk.build.RemoteBuildResponse
-import com.valdevra.sdk.build.UnconfiguredRemoteBuildAdapter
+import com.valdevra.sdk.artifacts.ArtifactKind
+import com.valdevra.sdk.artifacts.ValdevraArtifactRegistry
+import com.valdevra.sdk.ci.RemoteBuildAdapter
+import com.valdevra.sdk.ci.RemoteBuildRequest
+import com.valdevra.sdk.ci.RemoteBuildResponse
+import com.valdevra.sdk.ci.UnconfiguredRemoteBuildAdapter
 import com.valdevra.sdk.core.AgentCapability
+import com.valdevra.sdk.discovery.ValdevraModelCatalog
+import com.valdevra.sdk.discovery.ValdevraProviderDescriptor
+import com.valdevra.sdk.hooks.LifecycleEventType
+import com.valdevra.sdk.hooks.ValdevraEventBus
+import com.valdevra.sdk.patch.PatchApplicationResult
+import com.valdevra.sdk.patch.PatchRequest
+import com.valdevra.sdk.patch.PatchSnapshot
+import com.valdevra.sdk.patch.ValdevraSafePatchEngine
+import com.valdevra.sdk.session.ValdevraSessionManager
+import com.valdevra.sdk.session.ValdevraSessionStatus
+import com.valdevra.sdk.testing.QualityGateReport
+import com.valdevra.sdk.testing.ValdevraQualityGate
 import com.valdevra.sdk.core.AgentDefinition
 import com.valdevra.sdk.core.AgentEvaluationReport
 import com.valdevra.sdk.core.AgentMemoryMode
@@ -100,6 +114,10 @@ class Valdevra private constructor(
     val pluginRegistry: ValdevraPluginRegistry,
     val orchestrator: ValdevraOrchestrator,
     val remoteBuildAdapter: RemoteBuildAdapter,
+    val safePatchEngine: ValdevraSafePatchEngine,
+    val artifactRegistry: ValdevraArtifactRegistry,
+    val eventBus: ValdevraEventBus,
+    val sessionManager: ValdevraSessionManager,
     private val aiEngine: UnifiedAiEngine?,
     private val toolExecutor: AgentToolExecutor?,
     private val repository: StudioRepository?,
@@ -148,6 +166,61 @@ class Valdevra private constructor(
 
     fun listTemplates(): List<NativeAndroidTemplate> = ValdevraTemplateCatalog.templates()
 
+    fun listProviders(): List<ValdevraProviderDescriptor> = ValdevraModelCatalog.builtInProviders()
+
+    suspend fun runQualityGate(projectId: String): QualityGateReport {
+        val ws = storage ?: return ValdevraQualityGate.evaluate(projectId, emptyMap())
+        val paths = ws.listSourcePaths(projectId).take(160)
+        val fileContents = buildMap {
+            paths.forEach { rel ->
+                runCatching { ws.readFile(projectId, rel, maxChars = 40_000) }
+                    .getOrNull()
+                    ?.let { put(rel, it) }
+            }
+        }
+        val report = ValdevraQualityGate.evaluate(projectId, fileContents)
+        observability.record(
+            kind = TraceEventKind.EVALUATION,
+            title = "Quality gate: $projectId",
+            detail = "${report.passedCount}/${report.totalCount} checks · gatePassed=${report.gatePassed}",
+            success = report.gatePassed
+        )
+        return report
+    }
+
+    /**
+     * Generates a single secret-redacted Markdown diagnostics bundle combining SDK counts,
+     * build environment capabilities, optional Quality Gate results, artifact manifest,
+     * scoped memory snapshot, and recent observability traces.
+     */
+    suspend fun exportDiagnosticsBundleMarkdown(projectId: String? = null): String {
+        ensureHydrated()
+        val env = detectBuildEnvironment()
+        val qualitySection = if (projectId != null && storage != null) {
+            runQualityGate(projectId).toMarkdown().trim()
+        } else {
+            "_No active workspace selected; quality gate skipped._"
+        }
+        val raw = buildString {
+            appendLine("# ${ValdevraSdkInfo.SDK_NAME} Diagnostics Bundle")
+            appendLine()
+            appendLine("- **Version:** `${ValdevraSdkInfo.SDK_VERSION}`")
+            appendLine("- **BOM Artifact:** `${ValdevraSdkInfo.BOM_ARTIFACT}`")
+            appendLine("- **Registry:** ${agentRegistry.agents.value.size} agents · ${workflowEngine.workflows.value.size} workflows (${WorkflowNodeType.entries.size} node types) · ${pluginRegistry.plugins.value.size} plugins · ${toolRegistry.tools.value.size} tools · ${listTemplates().size} templates")
+            appendLine("- **Runtime:** ${sessionManager.sessions.value.size} session(s) · ${artifactRegistry.artifacts.value.size} artifact(s) · ${safePatchEngine.snapshots.value.size} safe patch(es) · ${eventBus.recentEvents.value.size} hook event(s)")
+            appendLine("- **Build Environment:** ${env.deviceModel} (API ${env.androidApiLevel}) · ${env.recommendedBuildMode} · Remote CI: ${remoteBuildAdapter.origin.displayName} (configured=${remoteBuildAdapter.isConfigured})")
+            appendLine()
+            appendLine(qualitySection)
+            appendLine()
+            appendLine(artifactRegistry.exportManifestMarkdown(projectId).trim())
+            appendLine()
+            appendLine(memoryStore.exportMarkdownReport(projectId).trim())
+            appendLine()
+            appendLine(observability.exportMarkdownReport().trim())
+        }.trim()
+        return securityPolicy.redactSecrets(raw)
+    }
+
     suspend fun triggerRemoteBuild(request: RemoteBuildRequest): ValdevraResult<RemoteBuildResponse> {
         val result = remoteBuildAdapter.triggerBuild(request)
         observability.record(
@@ -159,7 +232,93 @@ class Valdevra private constructor(
             },
             success = result is ValdevraResult.Success
         )
+        eventBus.emit(
+            type = LifecycleEventType.REMOTE_BUILD_TRIGGERED,
+            subject = request.projectName,
+            detail = when (result) {
+                is ValdevraResult.Success -> "${result.value.origin.displayName} (${result.value.status})"
+                is ValdevraResult.Failure -> "${result.code}: ${result.message}"
+            },
+            projectId = request.projectId,
+            success = result is ValdevraResult.Success
+        )
         return result
+    }
+
+    suspend fun applySafePatch(
+        projectId: String,
+        relativePath: String,
+        targetSnippet: String,
+        replacementSnippet: String,
+        allowMultiple: Boolean = false,
+        description: String = "Incremental patch"
+    ): ValdevraResult<PatchApplicationResult> {
+        val ws = storage ?: return ValdevraResult.Failure("NO_STORAGE", "Workspace storage is not attached.")
+        val validPath = safePatchEngine.validatePath(relativePath)
+        if (validPath is ValdevraResult.Failure) return validPath
+        val safePath = (validPath as ValdevraResult.Success).value
+        val original = runCatching { ws.readFile(projectId, safePath) }
+            .getOrElse { return ValdevraResult.Failure("FILE_READ_FAILED", "Could not read '$safePath': ${it.message}") }
+        val result = safePatchEngine.applyPatch(
+            PatchRequest(
+                relativePath = safePath,
+                originalContent = original,
+                targetSnippet = targetSnippet,
+                replacementSnippet = replacementSnippet,
+                allowMultiple = allowMultiple,
+                description = description
+            )
+        )
+        if (result is ValdevraResult.Success) {
+            ws.writeFile(projectId, safePath, result.value.updatedContent, saveHistorySnapshot = true)
+            val snap = result.value.snapshot
+            artifactRegistry.registerContent(
+                projectId = projectId,
+                path = safePath,
+                kind = ArtifactKind.SOURCE,
+                content = result.value.updatedContent,
+                origin = "ValdevraSafePatchEngine",
+                summary = "+${snap.linesAdded}/-${snap.linesRemoved} · ${snap.description}"
+            )
+            eventBus.emit(
+                type = LifecycleEventType.PATCH_APPLIED,
+                subject = safePath,
+                detail = "+${snap.linesAdded}/-${snap.linesRemoved} lines (${snap.id})",
+                projectId = projectId,
+                success = true
+            )
+        }
+        return result
+    }
+
+    suspend fun rollbackPatch(projectId: String, snapshotId: String): ValdevraResult<PatchSnapshot> {
+        val ws = storage ?: return ValdevraResult.Failure("NO_STORAGE", "Workspace storage is not attached.")
+        val snapRes = safePatchEngine.rollback(snapshotId)
+        if (snapRes is ValdevraResult.Failure) return snapRes
+        val snap = (snapRes as ValdevraResult.Success).value
+        ws.writeFile(projectId, snap.relativePath, snap.previousContent, saveHistorySnapshot = true)
+        artifactRegistry.registerContent(
+            projectId = projectId,
+            path = snap.relativePath,
+            kind = ArtifactKind.SOURCE,
+            content = snap.previousContent,
+            origin = "ValdevraSafePatchEngine:rollback",
+            summary = "Restored snapshot ${snap.id}"
+        )
+        observability.record(
+            kind = TraceEventKind.TOOL_CALL,
+            title = "Rollback: ${snap.relativePath}",
+            detail = "Restored snapshot ${snap.id}",
+            success = true
+        )
+        eventBus.emit(
+            type = LifecycleEventType.PATCH_ROLLED_BACK,
+            subject = snap.relativePath,
+            detail = "Restored snapshot ${snap.id}",
+            projectId = projectId,
+            success = true
+        )
+        return ValdevraResult.Success(snap)
     }
 
     fun analyzeRequirements(prompt: String): RequirementAnalysis =
@@ -180,6 +339,13 @@ class Valdevra private constructor(
             kind = TraceEventKind.SECURITY_BLOCK,
             title = "Security audit: $projectId",
             detail = "Scanned ${report.scannedFiles} file(s) · ${report.findings.size} finding(s) (${report.criticalCount} critical)",
+            success = report.passed
+        )
+        eventBus.emit(
+            type = LifecycleEventType.SECURITY_AUDIT_COMPLETED,
+            subject = projectId,
+            detail = "${report.scannedFiles} file(s), ${report.findings.size} finding(s) (${report.criticalCount} critical)",
+            projectId = projectId,
             success = report.passed
         )
         return report
@@ -204,7 +370,27 @@ class Valdevra private constructor(
         )
         template.files.forEach { (relPath, content) ->
             ws.writeFile(project.id, relPath, content, saveHistorySnapshot = false)
+            val kind = if (relPath.contains("/test/", ignoreCase = true) || relPath.endsWith("Test.kt")) {
+                ArtifactKind.TEST
+            } else {
+                ArtifactKind.TEMPLATE
+            }
+            artifactRegistry.registerContent(
+                projectId = project.id,
+                path = relPath,
+                kind = kind,
+                content = content,
+                origin = "template:${template.id}",
+                summary = template.name
+            )
         }
+        eventBus.emit(
+            type = LifecycleEventType.ARTIFACT_REGISTERED,
+            subject = template.name,
+            detail = "Scaffolded ${template.files.size} native Android files",
+            projectId = project.id,
+            success = true
+        )
         observability.record(
             kind = TraceEventKind.TOOL_CALL,
             title = "Scaffolded ${template.name}",
@@ -217,11 +403,33 @@ class Valdevra private constructor(
         agent: AgentDefinition,
         prompt: String,
         projectId: String? = null,
-        preferLowCost: Boolean = false
+        preferLowCost: Boolean = false,
+        sessionId: String? = null
     ): ValdevraResult<AgentRunOutcome> {
         ensureHydrated()
+        val activeSessionId = sessionId?.takeIf { sessionManager.getSession(it) != null }
+            ?: sessionManager.startSession(objective = prompt, projectId = projectId, agentId = agent.id).id
+        sessionManager.appendMessage(activeSessionId, role = "user", content = prompt)
+        eventBus.emit(
+            type = LifecycleEventType.AGENT_STARTED,
+            subject = agent.name,
+            detail = prompt.take(180),
+            projectId = projectId,
+            success = true
+        )
         val engine = aiEngine
-            ?: return ValdevraResult.Failure("AI_ENGINE_UNAVAILABLE", "No AI engine attached to Valdevra instance.")
+            ?: run {
+                val msg = "No AI engine attached to Valdevra instance."
+                sessionManager.checkpoint(activeSessionId, status = ValdevraSessionStatus.FAILED, metadataUpdate = mapOf("error" to "AI_ENGINE_UNAVAILABLE"))
+                eventBus.emit(
+                    type = LifecycleEventType.AGENT_FAILED,
+                    subject = agent.name,
+                    detail = msg,
+                    projectId = projectId,
+                    success = false
+                )
+                return ValdevraResult.Failure("AI_ENGINE_UNAVAILABLE", msg)
+            }
         val t0 = System.currentTimeMillis()
         val complexity = ValdevraModelRouter.classifyComplexity(prompt)
         val isOnline = hardwareMonitor?.isOnline?.value ?: true
@@ -291,10 +499,29 @@ class Valdevra private constructor(
             val dt = System.currentTimeMillis() - t0
             val pTok = completed?.promptTokens ?: 0
             val cTok = completed?.completionTokens ?: 0
+            val resolvedModel = completed?.modelUsed ?: decision.modelId
+            sessionManager.appendMessage(
+                activeSessionId,
+                role = "assistant",
+                content = finalOutput,
+                tokensDelta = (pTok + cTok).toLong()
+            )
+            sessionManager.checkpoint(
+                activeSessionId,
+                status = ValdevraSessionStatus.COMPLETED,
+                metadataUpdate = mapOf("model" to resolvedModel, "latencyMs" to dt.toString())
+            )
+            eventBus.emit(
+                type = LifecycleEventType.AGENT_COMPLETED,
+                subject = agent.name,
+                detail = "$resolvedModel · ${finalOutput.length} chars · ${dt}ms",
+                projectId = projectId,
+                success = true
+            )
             observability.record(
                 kind = TraceEventKind.AGENT_RUN,
                 title = "Agent: ${agent.name}",
-                detail = "${completed?.modelUsed ?: decision.modelId} · ${finalOutput.length} chars",
+                detail = "$resolvedModel · ${finalOutput.length} chars",
                 success = true,
                 latencyMs = dt,
                 tokensReported = pTok + cTok
@@ -303,7 +530,7 @@ class Valdevra private constructor(
                 AgentRunOutcome(
                     output = finalOutput,
                     providerId = completed?.providerUsed?.id ?: decision.providerId,
-                    modelId = completed?.modelUsed ?: decision.modelId,
+                    modelId = resolvedModel,
                     promptTokens = pTok,
                     completionTokens = cTok,
                     latencyMs = dt,
@@ -313,6 +540,18 @@ class Valdevra private constructor(
         } catch (e: Exception) {
             val dt = System.currentTimeMillis() - t0
             val msg = e.localizedMessage ?: e::class.simpleName ?: "Agent execution error"
+            sessionManager.checkpoint(
+                activeSessionId,
+                status = ValdevraSessionStatus.FAILED,
+                metadataUpdate = mapOf("error" to msg.take(180))
+            )
+            eventBus.emit(
+                type = LifecycleEventType.AGENT_FAILED,
+                subject = agent.name,
+                detail = msg,
+                projectId = projectId,
+                success = false
+            )
             observability.record(
                 kind = TraceEventKind.AGENT_RUN,
                 title = "Agent failed: ${agent.name}",
@@ -353,17 +592,40 @@ class Valdevra private constructor(
         projectId: String? = null
     ): OrchestrationReport {
         ensureHydrated()
-        return orchestrator.execute(objective, tasks, config) { agent, task, renderedPrompt ->
+        val session = sessionManager.startSession(
+            objective = "Orchestrate: $objective",
+            projectId = projectId,
+            agentId = "orchestrator"
+        )
+        sessionManager.appendMessage(session.id, role = "user", content = objective)
+        val report = orchestrator.execute(objective, tasks, config) { agent, task, renderedPrompt ->
             if (aiEngine == null) {
                 ValdevraResult.Success("[${agent.name}] Completed '${task.title}' for: ${renderedPrompt.take(120)}" to 0)
             } else {
-                when (val res = executeAgent(agent, renderedPrompt, projectId = projectId)) {
+                when (val res = executeAgent(agent, renderedPrompt, projectId = projectId, sessionId = session.id)) {
                     is ValdevraResult.Success ->
                         ValdevraResult.Success(res.value.output to (res.value.promptTokens + res.value.completionTokens))
                     is ValdevraResult.Failure -> res
                 }
             }
         }
+        sessionManager.checkpoint(
+            session.id,
+            status = if (report.succeeded) ValdevraSessionStatus.COMPLETED else ValdevraSessionStatus.FAILED,
+            metadataUpdate = mapOf(
+                "runId" to report.runId,
+                "tasks" to "${report.taskOutcomes.size}",
+                "tokens" to "${report.totalTokensUsed}"
+            )
+        )
+        eventBus.emit(
+            type = LifecycleEventType.WORKFLOW_FINISHED,
+            subject = "Orchestration",
+            detail = "${report.taskOutcomes.count { it.status == com.valdevra.sdk.orchestration.OrchestrationTaskStatus.COMPLETED }}/${report.taskOutcomes.size} tasks · ${report.totalTokensUsed} tok",
+            projectId = projectId,
+            success = report.succeeded
+        )
+        return report
     }
 
     suspend fun executeWorkflow(
@@ -381,16 +643,25 @@ class Valdevra private constructor(
         ) { node, vars ->
             runWorkflowNode(node, vars, projectId)
         }
+        val wfDetail = if (report.waitingForApprovalNodeId != null) {
+            "Paused for approval at ${report.waitingForApprovalNodeId}"
+        } else {
+            "${report.nodeLogs.size} node(s) executed · succeeded=${report.succeeded}"
+        }
+        val wfOk = report.succeeded || report.waitingForApprovalNodeId != null
         observability.record(
             kind = TraceEventKind.WORKFLOW_RUN,
             title = "Workflow: ${workflow.name}",
-            detail = if (report.waitingForApprovalNodeId != null) {
-                "Paused for approval at ${report.waitingForApprovalNodeId}"
-            } else {
-                "${report.nodeLogs.size} node(s) executed · succeeded=${report.succeeded}"
-            },
-            success = report.succeeded || report.waitingForApprovalNodeId != null,
+            detail = wfDetail,
+            success = wfOk,
             latencyMs = System.currentTimeMillis() - startMs
+        )
+        eventBus.emit(
+            type = LifecycleEventType.WORKFLOW_FINISHED,
+            subject = workflow.name,
+            detail = wfDetail,
+            projectId = projectId,
+            success = wfOk
         )
         return report
     }
@@ -490,7 +761,7 @@ class Valdevra private constructor(
                     ValdevraResult.Success("Security scan skipped (no active workspace selected).")
                 }
             }
-            WorkflowNodeType.CODE_ANALYSIS, WorkflowNodeType.BUILD, WorkflowNodeType.TEST -> {
+            WorkflowNodeType.CODE_ANALYSIS, WorkflowNodeType.BUILD -> {
                 val pid = projectId
                 val an = analyzer
                 if (pid != null && an != null) {
@@ -503,6 +774,21 @@ class Valdevra private constructor(
                     ValdevraResult.Success("Checked project: $errs error(s), $warns warning(s)$buildNote")
                 } else {
                     ValdevraResult.Success("Check skipped (no active workspace selected).")
+                }
+            }
+            WorkflowNodeType.TEST -> {
+                val pid = projectId
+                if (pid != null && storage != null) {
+                    val gate = runQualityGate(pid)
+                    val summary = "Quality Gate: ${gate.passedCount}/${gate.totalCount} checks (${if (gate.gatePassed) "PASSED" else "FAILED"})"
+                    if (gate.gatePassed) {
+                        ValdevraResult.Success(summary)
+                    } else {
+                        val failedChecks = gate.checks.filter { !it.passed && it.required }.joinToString { it.title }
+                        ValdevraResult.Failure("QUALITY_GATE_FAILED", "$summary — Failed: $failedChecks", recoverable = true)
+                    }
+                } else {
+                    ValdevraResult.Success("Test gate skipped (no active workspace selected).")
                 }
             }
             WorkflowNodeType.FILE_OPERATION -> {
@@ -579,8 +865,12 @@ class Valdevra private constructor(
             val workflowEngine = ValdevraWorkflowEngine(finalWorkflowBackend)
             val toolRegistry = ValdevraToolRegistry()
             val pluginRegistry = ValdevraPluginRegistry(finalPluginBackend)
-            val orchestrator = ValdevraOrchestrator(agentRegistry, observability)
+            val orchestrator = ValdevraOrchestrator(agentRegistry, observability, securityPolicy)
             val resolvedBuildAdapter = remoteBuildAdapter ?: UnconfiguredRemoteBuildAdapter()
+            val safePatchEngine = ValdevraSafePatchEngine()
+            val artifactRegistry = ValdevraArtifactRegistry(securityPolicy)
+            val eventBus = ValdevraEventBus(securityPolicy)
+            val sessionManager = ValdevraSessionManager(securityPolicy)
 
             return Valdevra(
                 context = context.applicationContext,
@@ -594,6 +884,10 @@ class Valdevra private constructor(
                 pluginRegistry = pluginRegistry,
                 orchestrator = orchestrator,
                 remoteBuildAdapter = resolvedBuildAdapter,
+                safePatchEngine = safePatchEngine,
+                artifactRegistry = artifactRegistry,
+                eventBus = eventBus,
+                sessionManager = sessionManager,
                 aiEngine = aiEngine,
                 toolExecutor = toolExecutor,
                 repository = repository,

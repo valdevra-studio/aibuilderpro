@@ -96,6 +96,7 @@ import com.valdevra.sdk.plugins.ValdevraPluginRegistry
 import com.valdevra.sdk.plugins.ValdevraToolRegistry
 import com.valdevra.sdk.security.ValdevraSecurityAuditor
 import com.valdevra.sdk.templates.ValdevraTemplateCatalog
+import com.valdevra.sdk.testing.ValdevraQualityGate
 import com.valdevra.sdk.workflow.WorkflowNodeType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineStart
@@ -227,6 +228,7 @@ fun TerminalScreen(
                             TerminalLine("  report               - View saved final build report"),
                             TerminalLine("  continuous           - Inspect autonomous engine checkpoint & DAG tasks"),
                             TerminalLine("  security             - Run Valdevra secret & Play-policy workspace audit"),
+                            TerminalLine("  gate                 - Run independent Valdevra Quality Gate (6 checks)"),
                             TerminalLine("  valdevra             - Inspect Valdevra SDK version, plugins & templates"),
                             TerminalLine("  diagnose <log>       - Analyze Kotlin compiler error or stack trace"),
                             TerminalLine("  plan <idea>          - Analyze app requirements & architecture tier"),
@@ -556,6 +558,30 @@ fun TerminalScreen(
                             TerminalLine("  Workflow Node Types: ${WorkflowNodeType.entries.size}"),
                             TerminalLine("  Native Android Templates: ${ValdevraTemplateCatalog.templates().size}")
                         )
+                    }
+                    "gate" -> {
+                        val files = storage.listSourcePaths(projectId).take(160).mapNotNull { rel ->
+                            runCatching { storage.readFile(projectId, rel, maxChars = 40_000) }.getOrNull()?.let { rel to it }
+                        }.toMap()
+                        val report = ValdevraQualityGate.evaluate(projectId, files)
+                        val outputLines = buildList {
+                            add(
+                                TerminalLine(
+                                    text = "Quality Gate: ${if (report.gatePassed) "PASSED" else "NEEDS_ATTENTION"} (${report.passedCount}/${report.totalCount} checks)",
+                                    isError = !report.gatePassed
+                                )
+                            )
+                            report.checks.forEach { c ->
+                                val badge = if (c.passed) "PASS" else if (c.required) "FAIL" else "WARN"
+                                add(
+                                    TerminalLine(
+                                        text = "  [$badge] ${c.title} — ${c.evidence}",
+                                        isError = !c.passed && c.required
+                                    )
+                                )
+                            }
+                        }
+                        appendLines(*outputLines.toTypedArray())
                     }
                     "diagnose" -> {
                         val rawLog = cmd.removePrefix("diagnose").trim()
@@ -930,7 +956,7 @@ fun TerminalScreen(
                         .padding(horizontal = 12.dp, vertical = 8.dp)
                 ) {
                     val quickChips = remember(currentSession.history) {
-                        val defaults = listOf("security", "valdevra", "plan expense tracker with room", "quality", "autofix", "continuous", "report", "lint", "blueprint", "symbols", "tree", "deps", "env", "git status", "ai review this project")
+                        val defaults = listOf("gate", "security", "valdevra", "plan expense tracker with room", "quality", "autofix", "continuous", "report", "lint", "blueprint", "symbols", "tree", "deps", "env", "git status", "ai review this project")
                         (currentSession.history.take(4) + defaults).distinct()
                     }
                     LazyRow(
@@ -1074,7 +1100,8 @@ fun TerminalScreen(
                     .weight(1f)
                     .fillMaxWidth()
                     .background(ObsidianCanvas)
-                    .padding(horizontal = 12.dp, vertical = 8.dp),
+                    .padding(horizontal = 12.dp, vertical = 8.dp)
+                    .testTag("terminal_output_list"),
                 verticalArrangement = Arrangement.spacedBy(3.dp)
             ) {
                 items(currentSession.lines) { line ->

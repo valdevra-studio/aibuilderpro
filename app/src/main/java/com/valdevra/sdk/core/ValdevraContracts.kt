@@ -350,4 +350,23 @@ data class AgentEvaluationReport(
     val totalCount: Int,
     val verifiedPass: Boolean,
     val summary: String
-)
+) {
+    fun exportMarkdownReport(redact: (String) -> String = { it }): String = buildString {
+        appendLine("# Valdevra Agent Evaluation Report")
+        appendLine()
+        appendLine("- **Agent ID:** `$agentId` (v$agentVersion)")
+        appendLine("- **Status:** ${if (verifiedPass) "VERIFIED_PASS" else "NEEDS_ATTENTION"} ($passedCount/$totalCount tests)")
+        appendLine("- **Summary:** ${redact(summary)}")
+        appendLine()
+        appendLine("## Test Case Results")
+        results.forEach { tc ->
+            appendLine("- **[${if (tc.passed) "PASS" else "FAIL"}] ${tc.testName}** (${tc.latencyMs}ms)")
+            if (tc.checksFailed.isNotEmpty()) {
+                appendLine("  - Failed checks: ${redact(tc.checksFailed.joinToString("; "))}")
+            }
+            if (tc.outputPreview.isNotBlank()) {
+                appendLine("  - Output preview: ${redact(tc.outputPreview.replace('\n', ' ').take(240))}")
+            }
+        }
+    }.trim()
+}

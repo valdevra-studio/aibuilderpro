@@ -25,6 +25,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Delete
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ErrorOutline
@@ -155,6 +156,19 @@ fun ValdevraWorkflowsScreen(
                         Icon(Icons.Rounded.Download, contentDescription = "Import workflow JSON")
                     }
                     activeWorkflow?.let { wf ->
+                        IconButton(
+                            onClick = {
+                                scope.launch {
+                                    val cloned = valdevra.workflowEngine.cloneWorkflow(wf)
+                                    selectedWfId = cloned.id
+                                    lastReport = null
+                                    snackbarHostState.showSnackbar("Cloned to ${cloned.name}")
+                                }
+                            },
+                            modifier = Modifier.testTag("workflows_clone_button")
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = "Clone workflow")
+                        }
                         IconButton(onClick = { showExportDialog = valdevra.workflowEngine.exportJson(wf) }) {
                             Icon(Icons.Rounded.Upload, contentDescription = "Export workflow JSON")
                         }
@@ -329,6 +343,54 @@ fun ValdevraWorkflowsScreen(
                                     modifier = Modifier.testTag("workflow_approve_gate_button")
                                 ) {
                                     Text("Approve")
+                                }
+                            }
+                        }
+                    }
+                }
+
+                lastReport?.let { rep ->
+                    item {
+                        val accent = when {
+                            rep.waitingForApprovalNodeId != null -> AmberWarning
+                            rep.succeeded -> EmeraldSuccess
+                            else -> RoseError
+                        }
+                        Card(
+                            colors = CardDefaults.cardColors(containerColor = accent.copy(alpha = 0.12f)),
+                            border = BorderStroke(1.dp, accent),
+                            modifier = Modifier.testTag("workflow_report_card")
+                        ) {
+                            Column(modifier = Modifier.fillMaxWidth().padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Row(verticalAlignment = Alignment.CenterVertically) {
+                                    Icon(
+                                        if (rep.succeeded) Icons.Rounded.CheckCircle else Icons.Rounded.ErrorOutline,
+                                        contentDescription = null,
+                                        tint = accent,
+                                        modifier = Modifier.size(18.dp)
+                                    )
+                                    Spacer(Modifier.width(6.dp))
+                                    Text(
+                                        when {
+                                            rep.waitingForApprovalNodeId != null -> "Paused for Approval · ${rep.nodeLogs.size} node(s)"
+                                            rep.succeeded -> "Run Succeeded · ${rep.nodeLogs.size} node(s) · ${(rep.finishedAt - rep.startedAt).coerceAtLeast(0L)}ms"
+                                            else -> "Run Failed · ${rep.nodeLogs.size} node(s)"
+                                        },
+                                        style = MaterialTheme.typography.labelLarge,
+                                        color = accent
+                                    )
+                                }
+                                OutlinedButton(
+                                    onClick = {
+                                        val md = rep.exportMarkdownReport(valdevra.securityPolicy::redactSecrets)
+                                        clipboard.setText(AnnotatedString(md))
+                                        scope.launch { snackbarHostState.showSnackbar("Workflow report copied to clipboard") }
+                                    },
+                                    modifier = Modifier.fillMaxWidth().testTag("workflow_copy_report_button")
+                                ) {
+                                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                    Spacer(Modifier.width(6.dp))
+                                    Text("Copy Run Report MD")
                                 }
                             }
                         }

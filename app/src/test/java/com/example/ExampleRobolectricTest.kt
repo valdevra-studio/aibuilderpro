@@ -1623,18 +1623,21 @@ class ExampleRobolectricTest {
             }
         }
 
+        val showPreview = androidx.compose.runtime.mutableStateOf(true)
         try {
             composeTestRule.setContent {
                 AppBuilderTheme {
-                    com.example.feature.preview.PreviewScreen(
-                        projectId = proj.id,
-                        repository = repo,
-                        storage = storage,
-                        analyzer = analyzer,
-                        blueprintParser = blueprintParser,
-                        settingsPrefs = container.settingsPreferences,
-                        onBack = {}
-                    )
+                    if (showPreview.value) {
+                        com.example.feature.preview.PreviewScreen(
+                            projectId = proj.id,
+                            repository = repo,
+                            storage = storage,
+                            analyzer = analyzer,
+                            blueprintParser = blueprintParser,
+                            settingsPrefs = container.settingsPreferences,
+                            onBack = {}
+                        )
+                    }
                 }
             }
             composeTestRule.waitForIdle()
@@ -1650,6 +1653,7 @@ class ExampleRobolectricTest {
                 }
             }
         } finally {
+            showPreview.value = false
             composeTestRule.waitForIdle()
             runBlocking(Dispatchers.IO) {
                 storage.deleteProjectWorkspace(proj.id)

@@ -4,8 +4,10 @@ import com.valdevra.sdk.agent.ValdevraAgentRegistry
 import com.valdevra.sdk.core.AgentCapability
 import com.valdevra.sdk.core.AgentDefinition
 import com.valdevra.sdk.core.ValdevraResult
+import com.valdevra.sdk.core.ValdevraSecurityPolicy
 import com.valdevra.sdk.observability.TraceEventKind
 import com.valdevra.sdk.observability.ValdevraObservability
+import java.util.concurrent.atomic.AtomicInteger
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
@@ -106,11 +108,34 @@ data class OrchestrationReport(
     val aggregatedSummary: String,
     val startedAt: Long,
     val finishedAt: Long
-)
+) {
+    fun exportMarkdownReport(): String = buildString {
+        append("# Valdevra Multi-Agent Orchestration Report\n\n")
+        append("- **Run ID:** `$runId`\n")
+        append("- **Objective:** $objective\n")
+        append("- **Status:** ${if (succeeded) "SUCCEEDED" else "INCOMPLETE"}\n")
+        append("- **Duration:** ${(finishedAt - startedAt).coerceAtLeast(0L)} ms\n")
+        append("- **Reported Tokens:** $totalTokensUsed\n")
+        if (deadlockDetected) append("- **Deadlock Detected:** true\n")
+        if (budgetExceeded) append("- **Budget Exceeded:** true\n")
+        failureReason?.let { append("- **Failure Reason:** $it\n") }
+        append("\n## Task Outcomes (${taskOutcomes.size})\n")
+        taskOutcomes.forEach { o ->
+            append("- **[${o.status.name}] ${o.title}** (`${o.taskId}` · ${o.assignedAgentName ?: "unassigned"} · ${o.attempts} attempt(s) · ${o.latencyMs}ms · ${o.tokensUsed} tok): ${o.summary}\n")
+        }
+        if (messages.isNotEmpty()) {
+            append("\n## Agent Messages (${messages.size})\n")
+            messages.takeLast(30).forEach { m ->
+                append("- `[${m.type.name}]` ${m.fromAgentId} → ${m.toAgentId} (`${m.taskId}`): ${m.summary}\n")
+            }
+        }
+    }.trim()
+}
 
 class ValdevraOrchestrator(
     private val agentRegistry: ValdevraAgentRegistry,
-    private val observability: ValdevraObservability = ValdevraObservability()
+    private val observability: ValdevraObservability = ValdevraObservability(),
+    private val securityPolicy: ValdevraSecurityPolicy = ValdevraSecurityPolicy()
 ) {
     private val _activeStatuses = MutableStateFlow<Map<String, OrchestrationTaskStatus>>(emptyMap())
     val activeStatuses: StateFlow<Map<String, OrchestrationTaskStatus>> = _activeStatuses.asStateFlow()
@@ -122,16 +147,24 @@ class ValdevraOrchestrator(
      * Generates a default 4-stage multi-agent plan DAG for an Android engineering objective
      * using capability-based assignment rather than hardcoded agent IDs.
      */
-    fun planObjective(objective: String): List<OrchestrationTask> {
+    fun planObjective(objective: String): List<OrchestrationTask> =
+        planCustomObjective(objective = objective, includeQaTests = true, includeSecurityAudit = true)
+
+    fun planCustomObjective(
+        objective: String,
+        includeQaTests: Boolean = true,
+        includeSecurityAudit: Boolean = true
+    ): List<OrchestrationTask> {
         val clean = objective.trim().ifBlank { "Build a native Android feature" }
-        val plan = OrchestrationTask(
+        val tasks = mutableListOf<OrchestrationTask>()
+        tasks += OrchestrationTask(
             id = "t_arch",
             title = "Architecture & Criteria",
             prompt = "Define modular Clean Architecture plan and acceptance criteria for: $clean",
             requiredCapabilities = setOf(AgentCapability.ANDROID_ARCHITECTURE, AgentCapability.PROJECT_PLANNING),
             priority = 3
         )
-        val impl = OrchestrationTask(
+        tasks += OrchestrationTask(
             id = "t_impl",
             title = "Kotlin & Compose Implementation",
             prompt = "Implement native Kotlin + Compose Material 3 code based on architecture summary: {{t_arch}}",
@@ -139,23 +172,27 @@ class ValdevraOrchestrator(
             dependsOnTaskIds = setOf("t_arch"),
             priority = 2
         )
-        val qa = OrchestrationTask(
-            id = "t_qa",
-            title = "QA & Verification Tests",
-            prompt = "Review implementation and outline targeted unit/Robolectric tests for: {{t_impl}}",
-            requiredCapabilities = setOf(AgentCapability.TESTING, AgentCapability.DEBUGGING),
-            dependsOnTaskIds = setOf("t_impl"),
-            priority = 2
-        )
-        val sec = OrchestrationTask(
-            id = "t_sec",
-            title = "Security & Policy Audit",
-            prompt = "Audit permissions, secret handling, and edge-case safety for: {{t_impl}}",
-            requiredCapabilities = setOf(AgentCapability.SECURITY_ANALYSIS),
-            dependsOnTaskIds = setOf("t_impl"),
-            priority = 1
-        )
-        return listOf(plan, impl, qa, sec)
+        if (includeQaTests) {
+            tasks += OrchestrationTask(
+                id = "t_qa",
+                title = "QA & Verification Tests",
+                prompt = "Review implementation and outline targeted unit/Robolectric tests for: {{t_impl}}",
+                requiredCapabilities = setOf(AgentCapability.TESTING, AgentCapability.DEBUGGING),
+                dependsOnTaskIds = setOf("t_impl"),
+                priority = 2
+            )
+        }
+        if (includeSecurityAudit) {
+            tasks += OrchestrationTask(
+                id = "t_sec",
+                title = "Security & Policy Audit",
+                prompt = "Audit permissions, secret handling, and edge-case safety for: {{t_impl}}",
+                requiredCapabilities = setOf(AgentCapability.SECURITY_ANALYSIS),
+                dependsOnTaskIds = setOf("t_impl"),
+                priority = 1
+            )
+        }
+        return tasks
     }
 
     /**
@@ -231,9 +268,10 @@ class ValdevraOrchestrator(
         _messageLog.value = emptyList()
 
         suspend fun emitMsg(msg: AgentMessage) {
+            val safeMsg = msg.copy(summary = securityPolicy.redactSecrets(msg.summary))
             msgMutex.withLock {
-                messages.add(msg)
-                _messageLog.update { it + msg }
+                messages.add(safeMsg)
+                _messageLog.update { it + safeMsg }
             }
         }
 
@@ -271,6 +309,7 @@ class ValdevraOrchestrator(
         val completedIds = mutableSetOf<String>()
         val failedIds = mutableSetOf<String>()
         var totalTokens = 0
+        val spentTokensCounter = AtomicInteger(0)
         var budgetExceeded = false
         var abortReason: String? = null
 
@@ -381,6 +420,10 @@ class ValdevraOrchestrator(
                             val maxAttempts = (task.maxRetries.coerceIn(0, 3)) + 1
 
                             while (attempts < maxAttempts) {
+                                if (spentTokensCounter.get() >= config.totalTokenBudget) {
+                                    lastError = "Skipped: token budget reached (${spentTokensCounter.get()} / ${config.totalTokenBudget})"
+                                    break
+                                }
                                 attempts++
                                 try {
                                     val res = withTimeout(task.timeoutMs.coerceIn(500L, 60_000L)) {
@@ -389,7 +432,8 @@ class ValdevraOrchestrator(
                                     when (res) {
                                         is ValdevraResult.Success -> {
                                             val (outText, usedTok) = res.value
-                                            val concise = outText.trim().take(500)
+                                            spentTokensCounter.addAndGet(usedTok.coerceAtLeast(0))
+                                            val concise = securityPolicy.redactSecrets(outText.trim().take(500))
                                             emitMsg(
                                                 AgentMessage(
                                                     type = AgentMessageType.TASK_RESPONSE,
@@ -407,13 +451,13 @@ class ValdevraOrchestrator(
                                             )
                                         }
                                         is ValdevraResult.Failure -> {
-                                            lastError = "${res.code}: ${res.message}"
+                                            lastError = securityPolicy.redactSecrets("${res.code}: ${res.message}")
                                         }
                                     }
                                 } catch (ce: CancellationException) {
                                     throw ce
                                 } catch (e: Exception) {
-                                    lastError = e.localizedMessage ?: e::class.simpleName ?: "Execution failure"
+                                    lastError = securityPolicy.redactSecrets(e.localizedMessage ?: e::class.simpleName ?: "Execution failure")
                                 }
                             }
 

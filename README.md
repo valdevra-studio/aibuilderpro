@@ -5,15 +5,16 @@ A native Android AI coding studio built with **Kotlin**, **Jetpack Compose**, **
 ## Features
 
 - **Valdevra Android Studio SDK (`com.valdevra.sdk`)**
-  - **Agent System & Builder:** Capability-based agent registry, fluent `ValdevraAgent.builder()`, versioning/rollback, JSON import/export, and evaluation lab.
-  - **Multi-Agent Orchestrator:** Bounded parallel wave execution, typed inter-agent messaging, delegation depth/cycle guards, deadlock detection, and token budgets.
-  - **24-Node Workflow Engine:** DAG validator, conditional branching, bounded loops, approval gates, and JSON import/export.
+  - **Agent System & Builder:** Capability-based agent registry, fluent `ValdevraAgent.builder()`, versioning/rollback, JSON import/export, and evaluation lab with secret-safe Markdown report export.
+  - **Multi-Agent Orchestrator:** Bounded parallel wave execution, secret-redacted typed messaging, customizable QA/security planning, delegation depth/cycle guards, deadlock detection, mid-wave token budget guards, and Markdown report export.
+  - **24-Node Workflow Engine:** DAG validator, conditional branching, bounded loops, approval gates, Quality Gate Test node, workflow cloning, and JSON/Markdown export.
   - **Scoped Memory Store:** Multi-scope persistence (`AGENT`, `PROJECT`, `SESSION`, `TASK`, `PREFERENCE`, `ARCHITECTURE`, `DECISION`, `KNOWN_ISSUE`), TTL pruning, and automatic secret rejection.
-  - **Security & Diagnostics:** Secret/Play-policy source auditor, prompt-injection defense detector, Kotlin compiler/stacktrace root-cause analyzer, and honest `RemoteBuildAdapter` (unconfigured fallback + HTTPS-only OkHttp CI webhook adapter).
+  - **Security, Quality Gate & Diagnostics:** Secret/Play-policy source auditor, 6-check independent Quality Gate (including signing/secret-file detection and advisory Compose accessibility labels), prompt-injection defense detector, Kotlin compiler/stacktrace root-cause analyzer, and honest `RemoteBuildAdapter` (dynamic settings adapter, unconfigured fallback, HTTPS-only OkHttp CI webhook adapter).
+  - **Safe Patch Engine, Sessions & Artifacts:** Anchor-verified incremental patching with credential/signing path protection, prefix/suffix-trimmed diffs, and one-tap rollback with SHA-256 artifact provenance; automatic session checkpointing; and typed secret-redacted lifecycle event bus.
   - **Planner & Templates:** Requirement/architecture analyzer and 6 multi-file native Android templates.
   - **Observability:** Secret-redacted trace ring buffer, estimate-only cost reference table, and Markdown report export.
 - **Studio Workspace**
-  - Code editor, sandboxed Terminal (`security`, `valdevra`, `diagnose`, `plan`, `lint`, `quality`, `autofix`, `git`, `ai`), API tester, Git control, continuous generation loop with pause/resume/cancel and checkpoints, and live preview.
+  - Dedicated **Settings → Valdevra SDK** console (keeping the workspace tools hub focused on coding tools), code editor, sandboxed Terminal (`gate`, `security`, `valdevra`, `diagnose`, `plan`, `lint`, `quality`, `autofix`, `git`, `ai`), API tester, Git control, continuous generation loop with pause/resume/cancel and checkpoints, and live preview.
 
 ## Project Structure
 

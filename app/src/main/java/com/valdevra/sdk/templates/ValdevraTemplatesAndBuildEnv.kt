@@ -260,6 +260,25 @@ object ValdevraTemplateCatalog {
                             .build()
                     }
                 """.trimIndent() + "\n",
+                "app/src/test/java/com/app/host/AgentBootstrapTest.kt" to """
+                    package com.app.host
+
+                    import com.valdevra.sdk.core.AgentCapability
+                    import com.valdevra.sdk.core.AgentPermission
+                    import org.junit.Assert.assertEquals
+                    import org.junit.Assert.assertTrue
+                    import org.junit.Test
+
+                    class AgentBootstrapTest {
+                        @Test
+                        fun createsLeastPrivilegeCodingAgent() {
+                            val agent = AgentBootstrap.createCodingAgent()
+                            assertEquals("AndroidCodingAgent", agent.name)
+                            assertTrue(agent.capabilities.contains(AgentCapability.COMPOSE))
+                            assertTrue(agent.permissions.contains(AgentPermission.RUN_LINTER))
+                        }
+                    }
+                """.trimIndent() + "\n",
                 "README.md" to "# Valdevra AI Agent Host\nShows native Kotlin integration with Valdevra Android Studio SDK.\n"
             )
         ),

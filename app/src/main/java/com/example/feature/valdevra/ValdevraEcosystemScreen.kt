@@ -101,13 +101,17 @@ fun ValdevraEcosystemScreen(
     val tools by valdevra.toolRegistry.tools.collectAsStateWithLifecycle()
     val memoryEntries by valdevra.memoryStore.entries.collectAsStateWithLifecycle(initialValue = emptyList())
     val traces by valdevra.observability.events.collectAsStateWithLifecycle()
+    val artifacts by valdevra.artifactRegistry.artifacts.collectAsStateWithLifecycle()
+    val patchSnapshots by valdevra.safePatchEngine.snapshots.collectAsStateWithLifecycle()
+    val lifecycleEvents by valdevra.eventBus.recentEvents.collectAsStateWithLifecycle()
+    val sessions by valdevra.sessionManager.sessions.collectAsStateWithLifecycle()
     val usageMetrics by usageMetricsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val remoteBuildUrl by remoteBuildUrlFlow.collectAsStateWithLifecycle(initialValue = "")
     val liveRemoteBuildStatus = remember(remoteBuildUrl, valdevra.remoteBuildAdapter) {
         val trimmed = remoteBuildUrl.trim()
         when {
             trimmed.startsWith("https://", ignoreCase = true) ->
-                "${com.valdevra.sdk.build.BuildOrigin.REMOTE_CI.displayName} (configured)"
+                "${com.valdevra.sdk.ci.BuildOrigin.REMOTE_CI.displayName} (configured)"
             trimmed.isNotEmpty() ->
                 "Invalid endpoint (HTTPS required)"
             else ->
@@ -181,6 +185,11 @@ fun ValdevraEcosystemScreen(
                             val removed = valdevra.memoryStore.pruneExpired()
                             snackbarHostState.showSnackbar("Pruned $removed expired memory entry(s)")
                         }
+                    },
+                    onExport = {
+                        val md = valdevra.memoryStore.exportMarkdownReport(activeProjectId)
+                        clipboard.setText(AnnotatedString(md))
+                        scope.launch { snackbarHostState.showSnackbar("Memory snapshot copied to clipboard") }
                     }
                 )
                 2 -> ObservabilityTab(
@@ -188,6 +197,26 @@ fun ValdevraEcosystemScreen(
                     usageMetrics = usageMetrics,
                     buildEnv = buildEnv,
                     remoteBuildStatus = liveRemoteBuildStatus,
+                    artifactCount = artifacts.size,
+                    sessions = sessions,
+                    patchSnapshots = patchSnapshots,
+                    lifecycleEvents = lifecycleEvents,
+                    canRollback = activeProjectId != null,
+                    onRollbackPatch = { snap ->
+                        val pid = activeProjectId ?: return@ObservabilityTab
+                        scope.launch {
+                            when (val res = valdevra.rollbackPatch(pid, snap.id)) {
+                                is ValdevraResult.Success -> snackbarHostState.showSnackbar("Rolled back ${res.value.relativePath}")
+                                is ValdevraResult.Failure -> snackbarHostState.showSnackbar(res.message)
+                            }
+                        }
+                    },
+                    onClearSessions = { valdevra.sessionManager.clear() },
+                    onClearEvents = { valdevra.eventBus.clear() },
+                    onExportManifest = {
+                        clipboard.setText(AnnotatedString(valdevra.artifactRegistry.exportManifestMarkdown(activeProjectId)))
+                        scope.launch { snackbarHostState.showSnackbar("Artifact manifest copied to clipboard") }
+                    },
                     onExportReport = {
                         clipboard.setText(AnnotatedString(valdevra.observability.exportMarkdownReport()))
                         scope.launch { snackbarHostState.showSnackbar("Diagnostics Markdown copied to clipboard") }
@@ -312,7 +341,8 @@ private fun MemoryTab(
     activeProjectId: String?,
     onAdd: (MemoryScope, String, String) -> Unit,
     onDelete: (String) -> Unit,
-    onPrune: () -> Unit
+    onPrune: () -> Unit,
+    onExport: () -> Unit
 ) {
     var selectedScope by remember { mutableStateOf(MemoryScope.PROJECT) }
     var keyInput by remember { mutableStateOf("") }
@@ -321,7 +351,12 @@ private fun MemoryTab(
 
     val filtered = remember(entries, search) {
         val q = search.trim().lowercase()
-        if (q.isBlank()) entries else entries.filter { q in it.key.lowercase() || q in it.content.lowercase() }
+        if (q.isBlank()) entries else entries.filter { e ->
+            q in e.key.lowercase() ||
+                q in e.content.lowercase() ||
+                q in e.scope.label.lowercase() ||
+                e.tags.any { q in it.lowercase() }
+        }
     }
 
     LazyColumn(
@@ -341,7 +376,7 @@ private fun MemoryTab(
                         color = ElectricCyan
                     )
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        MemoryScope.entries.take(5).forEach { s ->
+                        MemoryScope.entries.forEach { s ->
                             FilterChip(selected = selectedScope == s, onClick = { selectedScope = s }, label = { Text(s.label) })
                         }
                     }
@@ -358,16 +393,20 @@ private fun MemoryTab(
                         label = { Text("Content (owner: ${activeProjectId ?: "global"})") },
                         modifier = Modifier.fillMaxWidth().testTag("memory_content_input")
                     )
+                    Button(
+                        onClick = {
+                            onAdd(selectedScope, keyInput, contentInput)
+                            keyInput = ""
+                            contentInput = ""
+                        },
+                        modifier = Modifier.fillMaxWidth().testTag("memory_save_button")
+                    ) { Text("Save Memory") }
                     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = {
-                                onAdd(selectedScope, keyInput, contentInput)
-                                keyInput = ""
-                                contentInput = ""
-                            },
-                            modifier = Modifier.weight(1f).testTag("memory_save_button")
-                        ) { Text("Save Memory") }
-                        OutlinedButton(onClick = onPrune) { Text("Prune") }
+                        OutlinedButton(onClick = onPrune, modifier = Modifier.weight(1f)) { Text("Prune") }
+                        OutlinedButton(
+                            onClick = onExport,
+                            modifier = Modifier.weight(1f).testTag("memory_export_button")
+                        ) { Text("Copy MD") }
                     }
                 }
             }
@@ -416,6 +455,15 @@ private fun ObservabilityTab(
     usageMetrics: List<UsageMetricEntity>,
     buildEnv: com.valdevra.sdk.templates.BuildEnvironmentCapabilities,
     remoteBuildStatus: String,
+    artifactCount: Int,
+    sessions: List<com.valdevra.sdk.session.ValdevraSessionRecord>,
+    patchSnapshots: List<com.valdevra.sdk.patch.PatchSnapshot>,
+    lifecycleEvents: List<com.valdevra.sdk.hooks.ValdevraLifecycleEvent>,
+    canRollback: Boolean,
+    onRollbackPatch: (com.valdevra.sdk.patch.PatchSnapshot) -> Unit,
+    onClearSessions: () -> Unit,
+    onClearEvents: () -> Unit,
+    onExportManifest: () -> Unit,
     onExportReport: () -> Unit,
     onClearTraces: () -> Unit
 ) {
@@ -426,7 +474,7 @@ private fun ObservabilityTab(
     }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().testTag("eco_metrics_list"),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -467,6 +515,39 @@ private fun ObservabilityTab(
             }
         }
         item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Artifacts, Patches & Lifecycle Hooks", style = MaterialTheme.typography.titleSmall, color = IndigoSpark)
+                    Text(
+                        "Artifacts: $artifactCount · Sessions: ${sessions.size} · Patch Snapshots: ${patchSnapshots.size} · Hook Events: ${lifecycleEvents.size}",
+                        style = MaterialTheme.typography.bodySmall
+                    )
+                    OutlinedButton(
+                        onClick = onExportManifest,
+                        modifier = Modifier.fillMaxWidth().testTag("eco_export_manifest_button")
+                    ) {
+                        Text("Copy Artifact Manifest MD")
+                    }
+                }
+            }
+        }
+        item {
+            SessionsRuntimeCard(sessions = sessions, onClearSessions = onClearSessions)
+        }
+        item {
+            PatchSnapshotsCard(
+                snapshots = patchSnapshots,
+                canRollback = canRollback,
+                onRollback = onRollbackPatch
+            )
+        }
+        item {
+            LifecycleEventsCard(events = lifecycleEvents, onClearEvents = onClearEvents)
+        }
+        item {
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = onExportReport, modifier = Modifier.weight(1f).testTag("eco_export_report_button")) {
                     Text("Export Diagnostics MD")
@@ -496,21 +577,95 @@ private fun ObservabilityTab(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun TemplatesAndSdkTab(
     templates: List<com.valdevra.sdk.templates.NativeAndroidTemplate>,
     onScaffold: (String) -> Unit,
     onCopy: (String, String) -> Unit
 ) {
+    var query by remember { mutableStateOf("") }
+    var selectedCategory by remember { mutableStateOf<String?>(null) }
+    val categories = remember(templates) { templates.map { it.category }.distinct().sorted() }
+    val gateReports = remember(templates) {
+        templates.associate { tpl ->
+            tpl.id to com.valdevra.sdk.testing.ValdevraQualityGate.evaluate(tpl.id, tpl.files)
+        }
+    }
+    val filtered = remember(templates, query, selectedCategory) {
+        val q = query.trim().lowercase()
+        templates.filter { tpl ->
+            val catOk = selectedCategory == null || tpl.category == selectedCategory
+            val qOk = q.isEmpty() ||
+                tpl.name.lowercase().contains(q) ||
+                tpl.description.lowercase().contains(q) ||
+                tpl.category.lowercase().contains(q) ||
+                tpl.architectureLabel.lowercase().contains(q)
+            catOk && qOk
+        }
+    }
+
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().testTag("templates_list"),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Text("Native Android Templates (${templates.size})", style = MaterialTheme.typography.titleSmall, color = ElectricCyan)
+            Text(
+                "Native Android Templates (${filtered.size}/${templates.size})",
+                style = MaterialTheme.typography.titleSmall,
+                color = ElectricCyan
+            )
         }
-        items(templates, key = { it.id }) { tpl ->
+        item {
+            OutlinedTextField(
+                value = query,
+                onValueChange = { query = it },
+                label = { Text("Search templates") },
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth().testTag("templates_search_input")
+            )
+        }
+        item {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                FilterChip(
+                    selected = selectedCategory == null,
+                    onClick = { selectedCategory = null },
+                    label = { Text("All") },
+                    modifier = Modifier.testTag("template_cat_all")
+                )
+                categories.forEach { cat ->
+                    val slug = cat.lowercase().replace(Regex("[^a-z0-9]+"), "_").trim('_')
+                    FilterChip(
+                        selected = selectedCategory == cat,
+                        onClick = { selectedCategory = if (selectedCategory == cat) null else cat },
+                        label = { Text(cat) },
+                        modifier = Modifier.testTag("template_cat_$slug")
+                    )
+                }
+            }
+        }
+        if (filtered.isEmpty()) {
+            item {
+                Text(
+                    "No templates match your current filter.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.padding(vertical = 8.dp)
+                )
+            }
+        }
+        items(filtered, key = { it.id }) { tpl ->
+            val qg = gateReports[tpl.id]
+            val qgColor = when {
+                qg == null -> MaterialTheme.colorScheme.onSurfaceVariant
+                !qg.gatePassed -> RoseError
+                qg.passedCount < qg.totalCount -> AmberWarning
+                else -> EmeraldSuccess
+            }
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
@@ -536,6 +691,21 @@ private fun TemplatesAndSdkTab(
                         }
                     }
                     Text(tpl.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    if (qg != null) {
+                        Surface(
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            shape = MaterialTheme.shapes.small,
+                            border = BorderStroke(1.dp, qgColor.copy(alpha = 0.6f))
+                        ) {
+                            Text(
+                                text = "Quality Gate ${qg.passedCount}/${qg.totalCount}" +
+                                    if (qg.passedCount == qg.totalCount) " · Verified" else if (qg.gatePassed) " · Warnings" else " · Blocked",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = qgColor,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
+                    }
                 }
             }
         }

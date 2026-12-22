@@ -16,6 +16,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Security
 import androidx.compose.material.icons.rounded.Shield
 import androidx.compose.material.icons.rounded.Warning
@@ -37,7 +38,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.unit.dp
 import com.example.ui.theme.AmberWarning
@@ -51,6 +54,7 @@ import com.valdevra.sdk.security.PromptInjectionCheckResult
 import com.valdevra.sdk.security.SecurityAuditReport
 import com.valdevra.sdk.security.SecuritySeverity
 import com.valdevra.sdk.security.ValdevraSecurityAuditor
+import com.valdevra.sdk.testing.QualityGateReport
 import kotlinx.coroutines.launch
 
 @Composable
@@ -60,8 +64,10 @@ internal fun ValdevraSecurityTab(
     onMessage: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
     var scanning by remember { mutableStateOf(false) }
     var auditReport by remember { mutableStateOf<SecurityAuditReport?>(null) }
+    var qualityReport by remember { mutableStateOf<QualityGateReport?>(null) }
 
     var injectionInput by remember { mutableStateOf("") }
     var injectionResult by remember { mutableStateOf<PromptInjectionCheckResult?>(null) }
@@ -131,6 +137,49 @@ internal fun ValdevraSecurityTab(
                                 style = MaterialTheme.typography.labelMedium,
                                 color = if (rep.passed) EmeraldSuccess else RoseError
                             )
+                        }
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val pid = activeProjectId ?: return@OutlinedButton
+                            scanning = true
+                            scope.launch {
+                                val rep = valdevra.runQualityGate(pid)
+                                qualityReport = rep
+                                scanning = false
+                                onMessage("Quality gate: ${rep.passedCount}/${rep.totalCount} checks (${if (rep.gatePassed) "PASSED" else "NEEDS ATTENTION"})")
+                            }
+                        },
+                        enabled = activeProjectId != null && !scanning,
+                        modifier = Modifier.fillMaxWidth().testTag("security_run_quality_gate_button")
+                    ) {
+                        Text("Run Independent Quality Gate")
+                    }
+                    qualityReport?.let { q ->
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Text(
+                                "Quality Gate: ${if (q.gatePassed) "PASSED" else "NEEDS ATTENTION"} (${q.passedCount}/${q.totalCount})",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (q.gatePassed) EmeraldSuccess else AmberWarning
+                            )
+                            q.checks.forEach { c ->
+                                Text(
+                                    "${if (c.passed) "✓" else if (c.required) "✗" else "!"} ${c.title}: ${c.evidence}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(valdevra.securityPolicy.redactSecrets(q.toMarkdown())))
+                                    onMessage("Quality gate report copied to clipboard")
+                                },
+                                modifier = Modifier.fillMaxWidth().testTag("security_copy_quality_report_button")
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Copy Quality Report MD")
+                            }
                         }
                     }
                 }

@@ -3,6 +3,8 @@ package com.example.feature.valdevra
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -16,6 +18,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.ErrorOutline
 import androidx.compose.material.icons.rounded.Forum
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -23,8 +26,10 @@ import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Slider
 import androidx.compose.material3.Surface
@@ -38,7 +43,9 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -54,6 +61,7 @@ import com.valdevra.sdk.orchestration.OrchestrationReport
 import com.valdevra.sdk.orchestration.OrchestrationTaskStatus
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun AgentOrchestratorTab(
     valdevra: Valdevra,
@@ -61,19 +69,30 @@ internal fun AgentOrchestratorTab(
     onMessage: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val clipboard = LocalClipboardManager.current
     val liveStatuses by valdevra.orchestrator.activeStatuses.collectAsStateWithLifecycle()
     val liveMessages by valdevra.orchestrator.messageLog.collectAsStateWithLifecycle()
 
     var objective by remember { mutableStateOf("Build an offline-first Room notes screen with unit tests") }
     var maxConcurrency by remember { mutableFloatStateOf(2f) }
+    var tokenBudgetK by remember { mutableFloatStateOf(48f) }
+    var includeQaTests by remember { mutableStateOf(true) }
+    var includeSecurityAudit by remember { mutableStateOf(true) }
+    var failFast by remember { mutableStateOf(false) }
     var isRunning by remember { mutableStateOf(false) }
     var report by remember { mutableStateOf<OrchestrationReport?>(null) }
 
-    val plannedTasks = remember(objective) { valdevra.orchestrator.planObjective(objective) }
+    val plannedTasks = remember(objective, includeQaTests, includeSecurityAudit) {
+        valdevra.orchestrator.planCustomObjective(
+            objective = objective,
+            includeQaTests = includeQaTests,
+            includeSecurityAudit = includeSecurityAudit
+        )
+    }
     val deadlocks = remember(plannedTasks) { valdevra.orchestrator.detectDeadlock(plannedTasks) }
 
     LazyColumn(
-        modifier = Modifier.fillMaxSize(),
+        modifier = Modifier.fillMaxSize().testTag("orchestrator_list"),
         contentPadding = PaddingValues(16.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -89,6 +108,31 @@ internal fun AgentOrchestratorTab(
             )
         }
         item {
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                FilterChip(
+                    selected = includeQaTests,
+                    onClick = { includeQaTests = !includeQaTests },
+                    label = { Text("QA Tests") },
+                    modifier = Modifier.testTag("orchestrator_toggle_qa")
+                )
+                FilterChip(
+                    selected = includeSecurityAudit,
+                    onClick = { includeSecurityAudit = !includeSecurityAudit },
+                    label = { Text("Security Audit") },
+                    modifier = Modifier.testTag("orchestrator_toggle_security")
+                )
+                FilterChip(
+                    selected = failFast,
+                    onClick = { failFast = !failFast },
+                    label = { Text("Fail-Fast") },
+                    modifier = Modifier.testTag("orchestrator_toggle_fail_fast")
+                )
+            }
+        }
+        item {
             Text(
                 "Max Parallel Agents: ${maxConcurrency.toInt()}",
                 style = MaterialTheme.typography.labelLarge
@@ -98,6 +142,16 @@ internal fun AgentOrchestratorTab(
                 onValueChange = { maxConcurrency = it },
                 valueRange = 1f..4f,
                 steps = 2
+            )
+            Text(
+                "Token Budget Guard: ${tokenBudgetK.toInt()}K tokens",
+                style = MaterialTheme.typography.labelLarge
+            )
+            Slider(
+                value = tokenBudgetK,
+                onValueChange = { tokenBudgetK = it },
+                valueRange = 8f..96f,
+                steps = 10
             )
         }
         item {
@@ -111,7 +165,8 @@ internal fun AgentOrchestratorTab(
                             config = OrchestrationConfig(
                                 maxConcurrency = maxConcurrency.toInt(),
                                 maxDelegationDepth = 2,
-                                totalTokenBudget = 48_000
+                                totalTokenBudget = tokenBudgetK.toInt() * 1_000,
+                                failFast = failFast
                             ),
                             projectId = activeProjectId
                         )
@@ -233,6 +288,17 @@ internal fun AgentOrchestratorTab(
                             rep.aggregatedSummary,
                             style = MaterialTheme.typography.bodySmall
                         )
+                        OutlinedButton(
+                            onClick = {
+                                clipboard.setText(AnnotatedString(rep.exportMarkdownReport()))
+                                onMessage("Orchestration report copied to clipboard")
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("orchestrator_copy_report_button")
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Copy Report MD")
+                        }
                     }
                 }
             }

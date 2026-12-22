@@ -15,7 +15,7 @@ import com.example.core.storage.StaticAnalyzer
 import com.example.core.storage.WorkspaceStorage
 import com.example.core.tools.AgentToolExecutor
 import com.valdevra.sdk.Valdevra
-import com.valdevra.sdk.build.DynamicRemoteBuildAdapter
+import com.valdevra.sdk.ci.DynamicRemoteBuildAdapter
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob

@@ -1,4 +1,4 @@
-package com.valdevra.sdk.build
+package com.valdevra.sdk.ci
 
 import com.valdevra.sdk.core.ValdevraResult
 import kotlinx.coroutines.Dispatchers

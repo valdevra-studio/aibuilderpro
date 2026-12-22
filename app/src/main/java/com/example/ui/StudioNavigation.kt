@@ -21,14 +21,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Api
-import androidx.compose.material.icons.rounded.AutoAwesomeMotion
 import androidx.compose.material.icons.rounded.Code
-import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderCopy
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -149,9 +146,6 @@ fun StudioNavHost(container: AppContainer) {
                 onOpenApi = { pid -> navigateToWorkspace(pid, WorkspaceToolTab.API) },
                 onOpenGit = { pid -> navigateToWorkspace(pid, WorkspaceToolTab.GIT) },
                 onOpenPreview = { pid -> navigateToWorkspace(pid, WorkspaceToolTab.PREVIEW) },
-                onOpenValdevraAgents = { navController.navigate(ValdevraAgentsRoute) },
-                onOpenValdevraWorkflows = { navController.navigate(ValdevraWorkflowsRoute) },
-                onOpenValdevraEcosystem = { navController.navigate(ValdevraEcosystemRoute) },
                 onOpenSettings = { navController.navigate(SettingsRoute) }
             )
         }
@@ -205,6 +199,10 @@ fun StudioNavHost(container: AppContainer) {
                 aiEngine = container.unifiedAiEngine,
                 offlineEngine = container.liteRtOfflineEngine,
                 repository = container.repository,
+                valdevra = container.valdevra,
+                onOpenAgentBuilder = { navController.navigate(ValdevraAgentsRoute) },
+                onOpenWorkflowBuilder = { navController.navigate(ValdevraWorkflowsRoute) },
+                onOpenValdevraEcosystem = { navController.navigate(ValdevraEcosystemRoute) },
                 onBack = { navController.popBackStack() }
             )
         }
@@ -264,23 +262,11 @@ private fun WorkspaceHubScreen(
     onOpenApi: (String) -> Unit,
     onOpenGit: (String) -> Unit,
     onOpenPreview: (String) -> Unit,
-    onOpenValdevraAgents: () -> Unit,
-    onOpenValdevraWorkflows: () -> Unit,
-    onOpenValdevraEcosystem: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val tools = listOf(
         HubToolItem("Projects", "Manage workspaces & ZIP export", Icons.Rounded.FolderCopy, ElectricCyan, false) {
             onOpenProjects()
-        },
-        HubToolItem("Agent Builder", "Valdevra agents, versions & test lab", Icons.Rounded.SmartToy, IndigoSpark, false) {
-            onOpenValdevraAgents()
-        },
-        HubToolItem("Workflow Builder", "24-node DAGs, validation & gates", Icons.Rounded.AutoAwesomeMotion, ElectricCyan, false) {
-            onOpenValdevraWorkflows()
-        },
-        HubToolItem("Valdevra SDK", "Plugins, memory, metrics & templates", Icons.Rounded.Extension, EmeraldSuccess, false) {
-            onOpenValdevraEcosystem()
         },
         HubToolItem("Code Editor", "Syntax highlight, symbols & autocomplete", Icons.Rounded.Code, IndigoSpark, true) {
             it?.let(onOpenEditor)
@@ -300,7 +286,7 @@ private fun WorkspaceHubScreen(
         HubToolItem("Git Control", "Branches, diffs & snapshots", Icons.Rounded.AccountTree, EmeraldSuccess, true) {
             it?.let(onOpenGit)
         },
-        HubToolItem("Settings & AI", "8 providers, LiteRT-LM & device profile", Icons.Rounded.Settings, AmberWarning, false) {
+        HubToolItem("Settings & SDK", "AI providers, Valdevra SDK & device profile", Icons.Rounded.Settings, AmberWarning, false) {
             onOpenSettings()
         }
     )

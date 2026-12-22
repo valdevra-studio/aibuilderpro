@@ -124,7 +124,28 @@ data class WorkflowExecutionReport(
     val variablesSnapshot: Map<String, String>,
     val startedAt: Long,
     val finishedAt: Long
-)
+) {
+    fun exportMarkdownReport(redact: (String) -> String = { it }): String = buildString {
+        append("# Valdevra Workflow Execution Report\n\n")
+        append("- **Run ID:** `$runId`\n")
+        append("- **Workflow:** ${redact(workflowName)} (`$workflowId`)\n")
+        val statusLabel = when {
+            waitingForApprovalNodeId != null -> "PAUSED_FOR_APPROVAL ($waitingForApprovalNodeId)"
+            succeeded -> "SUCCEEDED"
+            else -> "FAILED"
+        }
+        append("- **Status:** $statusLabel\n")
+        append("- **Duration:** ${(finishedAt - startedAt).coerceAtLeast(0L)} ms\n")
+        append("- **Nodes Logged:** ${nodeLogs.size}\n\n")
+        append("## Node Timeline\n")
+        nodeLogs.forEach { log ->
+            val preview = redact(log.output.replace('\n', ' ').trim().take(240))
+            append("- **[${log.status.name}] ${log.nodeLabel}** (`${log.nodeId}` · ${log.nodeType.label} · ${log.latencyMs}ms)")
+            if (preview.isNotBlank()) append(": $preview")
+            append('\n')
+        }
+    }.trim()
+}
 
 interface ValdevraWorkflowBackend {
     suspend fun loadWorkflows(): List<WorkflowDefinition>
@@ -180,6 +201,18 @@ class ValdevraWorkflowEngine(
                 .sortedWith(compareByDescending<WorkflowDefinition> { it.isBuiltIn }.thenByDescending { it.updatedAt })
         }
         return updated
+    }
+
+    suspend fun cloneWorkflow(source: WorkflowDefinition, nameOverride: String? = null): WorkflowDefinition {
+        val copyName = nameOverride?.trim().takeUnless { it.isNullOrBlank() } ?: "${source.name} (Copy)"
+        val copy = source.copy(
+            id = "wf_${UUID.randomUUID().toString().take(8)}",
+            name = copyName,
+            version = 1,
+            isBuiltIn = false,
+            updatedAt = System.currentTimeMillis()
+        )
+        return save(copy)
     }
 
     suspend fun delete(workflowId: String): Boolean {
