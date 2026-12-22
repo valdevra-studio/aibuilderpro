@@ -166,6 +166,72 @@ class ValdevraMemoryStore(
         return sb.toString().trim()
     }
 
+    /**
+     * Ranks active scoped memories against a natural-language query using token overlap
+     * across key (3x), tags (2x), and content (1x), plus scope affinity and recency tie-breaking.
+     */
+    fun retrieveRelevantContext(
+        query: String,
+        projectId: String? = null,
+        agentId: String? = null,
+        maxChars: Int = 2_400
+    ): String {
+        val now = System.currentTimeMillis()
+        val queryTokens = query.lowercase()
+            .split(Regex("[^a-z0-9_]+"))
+            .filter { it.length >= 2 }
+            .toSet()
+
+        val candidates = _entries.value.filter { entry ->
+            !entry.isExpired(now) && (
+                entry.ownerId == "global" ||
+                    (projectId != null && entry.ownerId == projectId) ||
+                    (agentId != null && entry.ownerId == agentId)
+                )
+        }
+        if (candidates.isEmpty()) return ""
+
+        val ranked = candidates.map { entry ->
+            val keyLower = entry.key.lowercase()
+            val contentLower = entry.content.lowercase()
+            val tagsLower = entry.tags.map { it.lowercase() }
+            var score = 0
+            if (queryTokens.isNotEmpty()) {
+                queryTokens.forEach { tok ->
+                    if (tok in keyLower) score += 3
+                    if (tagsLower.any { tok in it }) score += 2
+                    if (tok in contentLower) score += 1
+                }
+            }
+            if (projectId != null && entry.ownerId == projectId) score += 2
+            if (agentId != null && entry.ownerId == agentId) score += 1
+            entry to score
+        }.sortedWith(
+            compareByDescending<Pair<ValdevraMemoryEntry, Int>> { it.second }
+                .thenByDescending { it.first.updatedAt }
+        )
+
+        val sb = StringBuilder()
+        for ((entry, score) in ranked) {
+            // Skip zero-match entries when a specific query was supplied and we already have matches
+            if (queryTokens.isNotEmpty() && score <= 2 && sb.isNotEmpty() && ranked.first().second > 2) continue
+            val line = "- [${entry.scope.label}] ${entry.key}: ${entry.content}\n"
+            if (sb.length + line.length > maxChars) break
+            sb.append(line)
+        }
+        return sb.toString().trim()
+    }
+
+    suspend fun clearScope(scope: MemoryScope, ownerId: String? = null): Int {
+        val toRemove = _entries.value.filter { e ->
+            e.scope == scope && (ownerId == null || e.ownerId == ownerId)
+        }
+        toRemove.forEach { backend.deleteById(it.id) }
+        val removedIds = toRemove.map { it.id }.toSet()
+        _entries.update { list -> list.filterNot { it.id in removedIds } }
+        return removedIds.size
+    }
+
     suspend fun forget(id: String) {
         backend.deleteById(id)
         _entries.update { it.filterNot { e -> e.id == id } }

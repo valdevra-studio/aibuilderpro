@@ -60,8 +60,11 @@ class WorkspaceStorage(private val context: Context) {
      * Enforces strict project workspace isolation — rejects any path traversal outside project root.
      */
     fun resolveSafe(projectId: String, relativePath: String): File {
+        if (relativePath.contains('\u0000')) {
+            throw SecurityException("Access denied: path contains null byte ($relativePath)")
+        }
         val root = getProjectDir(projectId)
-        val normalized = relativePath.trim().trimStart('/')
+        val normalized = relativePath.trim().replace('\\', '/').trimStart('/')
         if (normalized.isEmpty() || normalized == ".") return root
         val target = File(root, normalized)
         val rootCanonical = root.canonicalPath
@@ -166,7 +169,15 @@ class WorkspaceStorage(private val context: Context) {
             saveFileSnapshot(projectId, relativePath, file)
         }
         file.parentFile?.mkdirs()
-        file.writeText(content, Charsets.UTF_8)
+        val tmpFile = File(file.parentFile, ".${file.name}.${System.nanoTime()}.tmp")
+        try {
+            tmpFile.writeText(content, Charsets.UTF_8)
+            if (!tmpFile.renameTo(file)) {
+                file.writeText(content, Charsets.UTF_8)
+            }
+        } finally {
+            if (tmpFile.exists()) tmpFile.delete()
+        }
         val wordCount = content.trim().split(Regex("\\s+")).count { it.isNotEmpty() }.toLong()
         WriteFileOutcome(
             created = !existed,
@@ -230,7 +241,7 @@ class WorkspaceStorage(private val context: Context) {
             destFolder.mkdirs()
             val target = File(destFolder, src.name)
             val rootCanonical = getProjectDir(projectId).canonicalPath
-            if (!target.canonicalPath.startsWith(rootCanonical)) return@withContext false
+            if (!target.canonicalPath.startsWith("$rootCanonical${File.separator}")) return@withContext false
             src.copyRecursively(target, overwrite = true)
         }
 
@@ -343,6 +354,23 @@ class WorkspaceStorage(private val context: Context) {
         getProjectDir(projectId).deleteRecursively()
     }
 
+    private fun isSensitiveExportFile(relativePath: String): Boolean {
+        val fileName = relativePath.substringAfterLast('/').lowercase()
+        if (fileName == ".env.example") return false
+        return fileName == ".env" ||
+            fileName.startsWith(".env.") ||
+            fileName == "local.properties" ||
+            fileName == "signing.properties" ||
+            fileName == "secrets.properties" ||
+            fileName.endsWith(".jks") ||
+            fileName.endsWith(".keystore") ||
+            fileName.endsWith(".p12") ||
+            fileName.endsWith(".p8") ||
+            fileName.endsWith(".pfx") ||
+            fileName.endsWith(".pem") ||
+            fileName.endsWith(".key")
+    }
+
     suspend fun exportProjectZip(projectId: String, outputStream: OutputStream): Int =
         withContext(Dispatchers.IO) {
             val root = getProjectDir(projectId)
@@ -352,8 +380,8 @@ class WorkspaceStorage(private val context: Context) {
                     .filter { it.isFile && !it.path.contains(".aibuilder_") }
                     .forEach { file ->
                         val rel = file.relativeTo(root).path.replace(File.separatorChar, '/')
-                        // Never export raw .env secrets
-                        if (rel == ".env" || rel.endsWith("/.env")) return@forEach
+                        // Never export raw secrets, keystores, or local properties
+                        if (isSensitiveExportFile(rel)) return@forEach
                         zip.putNextEntry(ZipEntry(rel))
                         file.inputStream().use { input -> input.copyTo(zip) }
                         zip.closeEntry()
@@ -367,16 +395,45 @@ class WorkspaceStorage(private val context: Context) {
         withContext(Dispatchers.IO) {
             val root = getProjectDir(projectId)
             val rootCanonical = root.canonicalPath
+            val maxEntries = 2_000
+            val maxEntryBytes = 16L * 1024L * 1024L
+            val maxTotalBytes = 64L * 1024L * 1024L
             var imported = 0
+            var totalBytes = 0L
+            val buffer = ByteArray(8192)
             ZipInputStream(BufferedInputStream(inputStream)).use { zip ->
                 var entry = zip.nextEntry
-                while (entry != null) {
-                    if (!entry.isDirectory) {
-                        val target = File(root, entry.name)
+                while (entry != null && imported < maxEntries && totalBytes < maxTotalBytes) {
+                    val safeEntryName = entry.name.replace('\\', '/').trimStart('/')
+                    val isSafeName = safeEntryName.isNotEmpty() &&
+                        !safeEntryName.contains('\u0000') &&
+                        !safeEntryName.startsWith(".aibuilder_") &&
+                        !safeEntryName.contains("/.aibuilder_") &&
+                        !safeEntryName.startsWith(".git/")
+                    if (!entry.isDirectory && isSafeName) {
+                        val target = File(root, safeEntryName)
                         if (target.canonicalPath.startsWith("$rootCanonical${File.separator}")) {
                             target.parentFile?.mkdirs()
-                            target.outputStream().use { out -> zip.copyTo(out) }
-                            imported++
+                            var entryBytes = 0L
+                            var exceededLimit = false
+                            target.outputStream().use { out ->
+                                while (true) {
+                                    val read = zip.read(buffer)
+                                    if (read <= 0) break
+                                    entryBytes += read
+                                    totalBytes += read
+                                    if (entryBytes > maxEntryBytes || totalBytes > maxTotalBytes) {
+                                        exceededLimit = true
+                                        break
+                                    }
+                                    out.write(buffer, 0, read)
+                                }
+                            }
+                            if (exceededLimit) {
+                                target.delete()
+                            } else {
+                                imported++
+                            }
                         }
                     }
                     zip.closeEntry()

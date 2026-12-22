@@ -65,28 +65,6 @@ class AppContainer(context: Context) {
         )
     }
 
-    val autonomousBuilderEngine by lazy {
-        AutonomousBuilderEngine(
-            aiEngine = unifiedAiEngine,
-            repository = repository,
-            storage = workspaceStorage,
-            indexer = projectIndexer,
-            analyzer = staticAnalyzer
-        )
-    }
-
-    val continuousGenerationCore by lazy {
-        ContinuousGenerationCore(
-            database = database,
-            repository = repository,
-            storage = workspaceStorage,
-            aiEngine = unifiedAiEngine,
-            builderEngine = autonomousBuilderEngine,
-            indexer = projectIndexer,
-            analyzer = staticAnalyzer
-        )
-    }
-
     val valdevra by lazy {
         appScope.launch {
             settingsPreferences.settings.collect { s ->
@@ -109,5 +87,43 @@ class AppContainer(context: Context) {
                 )
             )
             .build()
+            .also { sdk ->
+                unifiedAiEngine.setTelemetryListener { provId, modelId, pTok, cTok, latencyMs, ok, fallbackFrom, err ->
+                    sdk.recordHostAiCall(
+                        providerId = provId,
+                        modelId = modelId,
+                        promptTokens = pTok,
+                        completionTokens = cTok,
+                        latencyMs = latencyMs,
+                        success = ok,
+                        fallbackFromProviderId = fallbackFrom,
+                        errorMessage = err
+                    )
+                }
+            }
+    }
+
+    val autonomousBuilderEngine by lazy {
+        AutonomousBuilderEngine(
+            aiEngine = unifiedAiEngine,
+            repository = repository,
+            storage = workspaceStorage,
+            indexer = projectIndexer,
+            analyzer = staticAnalyzer,
+            valdevra = valdevra
+        )
+    }
+
+    val continuousGenerationCore by lazy {
+        ContinuousGenerationCore(
+            database = database,
+            repository = repository,
+            storage = workspaceStorage,
+            aiEngine = unifiedAiEngine,
+            builderEngine = autonomousBuilderEngine,
+            indexer = projectIndexer,
+            analyzer = staticAnalyzer,
+            valdevra = valdevra
+        )
     }
 }

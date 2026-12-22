@@ -4,11 +4,13 @@ import com.valdevra.sdk.core.AgentCapability
 import com.valdevra.sdk.core.AgentDefinition
 import com.valdevra.sdk.core.AgentEvaluationReport
 import com.valdevra.sdk.core.AgentPermission
+import com.valdevra.sdk.core.AgentSchemaField
 import com.valdevra.sdk.core.AgentTestCase
 import com.valdevra.sdk.core.AgentTestCaseResult
 import com.valdevra.sdk.core.AgentTestCategory
 import com.valdevra.sdk.core.ValdevraResult
 import com.valdevra.sdk.core.ValdevraSecurityPolicy
+import com.valdevra.sdk.discovery.ValdevraModelCatalog
 import kotlinx.coroutines.TimeoutCancellationException
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -17,6 +19,7 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
+import org.json.JSONArray
 import org.json.JSONObject
 import java.util.UUID
 
@@ -343,6 +346,14 @@ class ValdevraAgentEvaluator(
                                     checksFailed.add("Missing JSON key '$key'")
                                 }
                             }
+                            if (tc.category == AgentTestCategory.SCHEMA_VALIDATION && agent.outputSchema.isNotEmpty()) {
+                                validateOutputSchema(
+                                    jsonObj = jsonObj,
+                                    schema = agent.outputSchema,
+                                    checksPassed = checksPassed,
+                                    checksFailed = checksFailed
+                                )
+                            }
                         }
                     }
                 } catch (_: TimeoutCancellationException) {
@@ -385,5 +396,64 @@ class ValdevraAgentEvaluator(
             verifiedPass = verified,
             summary = summary
         )
+    }
+
+    /**
+     * Checks agent provider compatibility against ValdevraModelCatalog without fabricating
+     * unsupported capabilities. Returns human-readable compatibility warnings/issues.
+     */
+    fun checkProviderCompatibility(
+        agent: AgentDefinition,
+        requiresStructuredOutput: Boolean = false
+    ): List<String> {
+        val issues = mutableListOf<String>()
+        val descriptor = ValdevraModelCatalog.findByProviderId(agent.providerId)
+        if (descriptor == null) {
+            issues.add("Unknown provider '${agent.providerId}' is not listed in ValdevraModelCatalog.")
+            return issues
+        }
+        if (requiresStructuredOutput && !descriptor.supportsStructuredOutput) {
+            issues.add(
+                "Provider '${descriptor.displayName}' does not advertise native structured JSON output mode; schema adherence relies on prompting."
+            )
+        }
+        if (agent.modelId.isBlank()) {
+            issues.add("Agent '${agent.name}' has no modelId configured (provider default: ${descriptor.defaultModelId}).")
+        }
+        return issues
+    }
+
+    private fun validateOutputSchema(
+        jsonObj: JSONObject,
+        schema: List<AgentSchemaField>,
+        checksPassed: MutableList<String>,
+        checksFailed: MutableList<String>
+    ) {
+        schema.forEach { field ->
+            val key = field.name.trim()
+            if (key.isEmpty()) return@forEach
+            val present = jsonObj.has(key) && !jsonObj.isNull(key)
+            if (!present) {
+                if (field.required) {
+                    checksFailed.add("Schema field '$key' (${field.type}) is missing")
+                }
+                return@forEach
+            }
+            val value = jsonObj.opt(key)
+            val typeOk = when (field.type.trim().lowercase()) {
+                "string" -> value is String
+                "number", "int", "integer", "float", "double", "long" -> value is Number
+                "boolean", "bool" -> value is Boolean
+                "array", "list" -> value is JSONArray
+                "object", "map" -> value is JSONObject
+                else -> true
+            }
+            if (typeOk) {
+                checksPassed.add("Schema field '$key' matches type '${field.type}'")
+            } else {
+                val actualType = value?.javaClass?.simpleName ?: "null"
+                checksFailed.add("Schema field '$key' expected type '${field.type}', got '$actualType'")
+            }
+        }
     }
 }

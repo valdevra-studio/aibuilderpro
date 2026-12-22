@@ -17,7 +17,9 @@ data class ValdevraProviderDescriptor(
     val supportsStructuredOutput: Boolean,
     val endpointBaseUrl: String? = null,
     val documentedContextTokens: Int? = null,
-    val availabilityNote: String
+    val availabilityNote: String,
+    val supportsVision: Boolean = false,
+    val modalities: List<String> = listOf("text")
 )
 
 /**
@@ -34,7 +36,9 @@ object ValdevraModelCatalog {
             isLocal = false,
             supportsStreaming = true,
             supportsStructuredOutput = true,
-            availabilityNote = "Managed via Firebase AI Logic with App Check (no user API key required)."
+            availabilityNote = "Managed via Firebase AI Logic with App Check (no user API key required).",
+            supportsVision = true,
+            modalities = listOf("text", "image")
         ),
         ValdevraProviderDescriptor(
             providerId = "openai",
@@ -76,7 +80,7 @@ object ValdevraModelCatalog {
             requiresApiKey = true,
             isLocal = false,
             supportsStreaming = true,
-            supportsStructuredOutput = false,
+            supportsStructuredOutput = true,
             endpointBaseUrl = "https://api.deepseek.com",
             availabilityNote = "Requires user-supplied API key stored in Android Keystore."
         ),
@@ -109,7 +113,7 @@ object ValdevraModelCatalog {
             requiresApiKey = true,
             isLocal = false,
             supportsStreaming = true,
-            supportsStructuredOutput = false,
+            supportsStructuredOutput = true,
             endpointBaseUrl = "https://api.groq.com/openai/v1",
             availabilityNote = "Requires user-supplied API key stored in Android Keystore."
         ),
@@ -138,4 +142,16 @@ object ValdevraModelCatalog {
 
     fun findByProviderId(providerId: String): ValdevraProviderDescriptor? =
         builtInProviders().firstOrNull { it.providerId.equals(providerId.trim(), ignoreCase = true) }
+
+    fun findCapableProviders(
+        requireStructuredOutput: Boolean = false,
+        requireVision: Boolean = false,
+        requireLocal: Boolean = false,
+        requireNoApiKey: Boolean = false
+    ): List<ValdevraProviderDescriptor> = builtInProviders().filter { p ->
+        (!requireStructuredOutput || p.supportsStructuredOutput) &&
+            (!requireVision || p.supportsVision) &&
+            (!requireLocal || p.isLocal) &&
+            (!requireNoApiKey || !p.requiresApiKey)
+    }
 }

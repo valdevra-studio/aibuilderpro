@@ -94,7 +94,7 @@ internal fun ValdevraSecurityTab(
                     }
                     Text(
                         if (activeProjectId != null) {
-                            "Scans project files for hardcoded secrets, dynamic code loading, cleartext HTTP, and broad storage permissions."
+                            "Scans project files for hardcoded secrets, TLS bypass, dynamic code loading, cleartext HTTP, WebView JS, world-accessible storage, backup rules, and restricted Play permissions."
                         } else {
                             "Select or scaffold a project first to run a workspace security audit."
                         },
@@ -124,19 +124,32 @@ internal fun ValdevraSecurityTab(
                         }
                     }
                     auditReport?.let { rep ->
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            Icon(
-                                if (rep.passed) Icons.Rounded.CheckCircle else Icons.Rounded.Warning,
-                                contentDescription = null,
-                                tint = if (rep.passed) EmeraldSuccess else RoseError,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(Modifier.width(6.dp))
-                            Text(
-                                "${rep.scannedFiles} files · ${rep.criticalCount} critical · ${rep.highCount} high · ${rep.findings.size} total",
-                                style = MaterialTheme.typography.labelMedium,
-                                color = if (rep.passed) EmeraldSuccess else RoseError
-                            )
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Icon(
+                                    if (rep.passed) Icons.Rounded.CheckCircle else Icons.Rounded.Warning,
+                                    contentDescription = null,
+                                    tint = if (rep.passed) EmeraldSuccess else RoseError,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(Modifier.width(6.dp))
+                                Text(
+                                    "${rep.scannedFiles} files · ${rep.criticalCount} critical · ${rep.highCount} high · ${rep.findings.size} total",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = if (rep.passed) EmeraldSuccess else RoseError
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(valdevra.securityPolicy.redactSecrets(rep.formatMarkdown())))
+                                    onMessage("Security audit report copied to clipboard")
+                                },
+                                modifier = Modifier.fillMaxWidth().testTag("security_copy_audit_report_button")
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Copy Security Report MD")
+                            }
                         }
                     }
                     OutlinedButton(
@@ -275,20 +288,42 @@ internal fun ValdevraSecurityTab(
                     ) {
                         Text("Analyze Root Cause")
                     }
+                    if (parsedDiagnostics.isNotEmpty()) {
+                        OutlinedButton(
+                            onClick = {
+                                val md = ValdevraErrorAnalyzer.formatReportMarkdown(parsedDiagnostics)
+                                clipboard.setText(AnnotatedString(valdevra.securityPolicy.redactSecrets(md)))
+                                onMessage("Diagnostics report copied to clipboard")
+                            },
+                            modifier = Modifier.fillMaxWidth().testTag("security_copy_diagnostics_button")
+                        ) {
+                            Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(Modifier.width(6.dp))
+                            Text("Copy Diagnostics MD")
+                        }
+                    }
                     parsedDiagnostics.forEach { d ->
+                        val accent = if (d.isFatal) RoseError else AmberWarning
                         Surface(
                             color = MaterialTheme.colorScheme.surfaceContainerLow,
                             shape = MaterialTheme.shapes.small,
-                            border = BorderStroke(1.dp, AmberWarning.copy(alpha = 0.6f))
+                            border = BorderStroke(1.dp, accent.copy(alpha = 0.6f))
                         ) {
                             Column(modifier = Modifier.fillMaxWidth().padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text(
-                                    "${d.category.label}" + (d.filePath?.let { " · $it:${d.line ?: 0}" } ?: ""),
+                                    (if (d.isFatal) "[FATAL] " else "") + d.category.label + (d.filePath?.let { " · $it:${d.line ?: 0}" } ?: ""),
                                     style = MaterialTheme.typography.labelSmall,
-                                    color = AmberWarning
+                                    color = accent
                                 )
                                 Text(d.summary, style = MaterialTheme.typography.bodySmall)
                                 Text("Suggested fix: ${d.suggestedFix}", style = MaterialTheme.typography.labelSmall, color = ElectricCyan)
+                                if (d.relatedFiles.size > 1) {
+                                    Text(
+                                        "Related: ${d.relatedFiles.take(5).joinToString(", ")}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
                             }
                         }
                     }

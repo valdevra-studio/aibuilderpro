@@ -196,6 +196,13 @@ class FirebaseGeminiAdapter : AiProviderAdapter {
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            val msg = e.message.orEmpty().lowercase()
+            if (e is IllegalStateException && ("firebaseapp" in msg || "not initialized" in msg)) {
+                throw IllegalStateException(
+                    "Firebase AI Logic is not configured yet. Add app/google-services.json or switch to a BYO API key or offline model in Settings.",
+                    e
+                )
+            }
             if (!isTransientAiFailure(e)) {
                 Log.e(TAG, "Non-transient Firebase AI failure", e)
                 throw e

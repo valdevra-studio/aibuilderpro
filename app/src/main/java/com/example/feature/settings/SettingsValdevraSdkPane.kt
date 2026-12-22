@@ -97,6 +97,9 @@ internal fun SettingsValdevraSdkPane(
     val patches by valdevra.safePatchEngine.snapshots.collectAsStateWithLifecycle()
     val events by valdevra.eventBus.recentEvents.collectAsStateWithLifecycle()
     val sessions by valdevra.sessionManager.sessions.collectAsStateWithLifecycle()
+    val recentBuilds by valdevra.codegen.recentBuilds.collectAsStateWithLifecycle()
+    val providerHealth by valdevra.usageTracker.providerHealth.collectAsStateWithLifecycle()
+    val codegenSummary = remember(recentBuilds) { valdevra.codegen.summarizeTelemetry() }
     val providers = remember(valdevra) { valdevra.listProviders() }
     val templates = remember(valdevra) { valdevra.listTemplates() }
     val buildEnv = remember(valdevra) { valdevra.detectBuildEnvironment() }
@@ -148,6 +151,23 @@ internal fun SettingsValdevraSdkPane(
                         "Build mode: ${buildEnv.recommendedBuildMode} · Remote CI: $remoteStatus",
                         style = MaterialTheme.typography.labelSmall,
                         color = AmberWarning
+                    )
+                    Text(
+                        text = buildString {
+                            append("Fast Codegen: ${codegenSummary.totalBuilds} build(s), ${codegenSummary.totalFilesGenerated} file(s)")
+                            if (codegenSummary.totalBuilds > 0) {
+                                append(" · ${codegenSummary.lastTier}")
+                            }
+                            if (providerHealth.isNotEmpty()) {
+                                val healthyCount = providerHealth.values.count {
+                                    it.status == com.valdevra.sdk.routing.ProviderHealthStatus.HEALTHY
+                                }
+                                append(" · Health: $healthyCount/${providerHealth.size} OK")
+                            }
+                        },
+                        style = MaterialTheme.typography.labelSmall,
+                        color = EmeraldSuccess,
+                        modifier = Modifier.testTag("sdk_live_codegen_stats")
                     )
                     OutlinedButton(
                         onClick = {

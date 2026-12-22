@@ -36,6 +36,24 @@ data class SecurityAuditReport(
     val criticalCount: Int get() = findings.count { it.severity == SecuritySeverity.CRITICAL }
     val highCount: Int get() = findings.count { it.severity == SecuritySeverity.HIGH }
     val passed: Boolean get() = criticalCount == 0 && highCount == 0
+
+    fun formatMarkdown(): String = buildString {
+        appendLine("# Valdevra Security Audit Report")
+        appendLine()
+        appendLine("- **Status:** ${if (passed) "PASSED" else "ISSUES FOUND"}")
+        appendLine("- **Scanned Files:** $scannedFiles")
+        appendLine("- **Critical:** $criticalCount · **High:** $highCount · **Total Findings:** ${findings.size}")
+        appendLine()
+        if (findings.isEmpty()) {
+            appendLine("_No security or policy findings detected._")
+        } else {
+            findings.forEach { f ->
+                val loc = f.filePath?.let { p -> if (f.line != null) "`$p:${f.line}`" else "`$p`" } ?: "`workspace`"
+                appendLine("- **[${f.severity}]** (${f.category}) $loc — ${f.message}")
+                appendLine("  - Remediation: ${f.remediation}")
+            }
+        }
+    }.trim()
 }
 
 object ValdevraSecurityAuditor {
@@ -92,6 +110,61 @@ object ValdevraSecurityAuditor {
                 category = "Component Exposure",
                 message = "Explicitly exported Android component found — verify intent-filter and permission protection.",
                 remediation = "Restrict android:exported=\"false\" unless external invocation is required."
+            )
+        ),
+        Triple(
+            "World-Readable or World-Writeable Storage",
+            Regex("""\b(MODE_WORLD_READABLE|MODE_WORLD_WRITEABLE)\b"""),
+            SecurityFinding(
+                id = "world_accessible_mode",
+                severity = SecuritySeverity.HIGH,
+                category = "Data Privacy",
+                message = "Deprecated world-accessible file/preferences mode detected.",
+                remediation = "Use Context.MODE_PRIVATE and Android Keystore / Encrypted storage for sensitive values."
+            )
+        ),
+        Triple(
+            "TLS Certificate Verification Bypass",
+            Regex("""\b(ALLOW_ALL_HOSTNAME_VERIFIER|TrustAllCerts|X509TrustManager)\b"""),
+            SecurityFinding(
+                id = "tls_bypass",
+                severity = SecuritySeverity.CRITICAL,
+                category = "Network Security",
+                message = "Potential custom/disabled TLS certificate verification detected.",
+                remediation = "Use the platform default TrustManager and Network Security Config instead of bypassing TLS checks."
+            )
+        ),
+        Triple(
+            "WebView JavaScript Enabled",
+            Regex("""javaScriptEnabled\s*=\s*true"""),
+            SecurityFinding(
+                id = "webview_js_enabled",
+                severity = SecuritySeverity.MEDIUM,
+                category = "WebView Security",
+                message = "WebView enables JavaScript execution — ensure only trusted HTTPS origins are loaded.",
+                remediation = "Disable JavaScript when unneeded, restrict URL navigation, and avoid exposing addJavascriptInterface to untrusted content."
+            )
+        ),
+        Triple(
+            "Sensitive Play Policy Permission",
+            Regex("""android\.permission\.(MANAGE_EXTERNAL_STORAGE|REQUEST_INSTALL_PACKAGES)"""),
+            SecurityFinding(
+                id = "play_sensitive_permission",
+                severity = SecuritySeverity.HIGH,
+                category = "Play Policy / Least Privilege",
+                message = "Restricted Google Play permission declared.",
+                remediation = "Use Storage Access Framework or standard Play distribution flows unless core functionality requires policy approval."
+            )
+        ),
+        Triple(
+            "Android Auto Backup Enabled",
+            Regex("""android:allowBackup\s*=\s*"true""""),
+            SecurityFinding(
+                id = "allow_backup_enabled",
+                severity = SecuritySeverity.LOW,
+                category = "Data Privacy",
+                message = "android:allowBackup=\"true\" is enabled — verify backup_rules/data_extraction_rules exclude sensitive tokens.",
+                remediation = "Configure explicit extraction rules or set android:allowBackup=\"false\" for apps handling sensitive credentials."
             )
         )
     )

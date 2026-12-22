@@ -21,7 +21,9 @@ data class AiRequest(
     val maxTokens: Int = 4096,
     val topP: Double = 0.95,
     val stream: Boolean = true,
-    val thinkingEffort: ThinkingEffort = ThinkingEffort.LOW
+    val thinkingEffort: ThinkingEffort = ThinkingEffort.LOW,
+    val freshContext: Boolean = false,
+    val taskTag: String? = null
 )
 
 sealed interface AiStreamEvent {

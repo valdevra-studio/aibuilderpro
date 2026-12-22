@@ -489,6 +489,20 @@ fun SettingsScreen(
                                 )
                             }
                             item {
+                                DynamicFrameworkTemplatesSettingCard(
+                                    enabled = settings.dynamicFrameworkTemplatesEnabled,
+                                    onToggle = { enabled ->
+                                        scope.launch {
+                                            settingsPrefs.setDynamicFrameworkTemplatesEnabled(enabled)
+                                            snackbarHostState.showSnackbar(
+                                                if (enabled) "Dynamic framework templates enabled (non-limiting)"
+                                                else "Dynamic framework templates disabled"
+                                            )
+                                        }
+                                    }
+                                )
+                            }
+                            item {
                                 ContinuousEnginePolicyCard(
                                     protectExisting = settings.continuousProtectExisting,
                                     requireDepApproval = settings.continuousRequireDepApproval,

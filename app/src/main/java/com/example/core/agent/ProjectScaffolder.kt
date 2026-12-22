@@ -77,7 +77,7 @@ object ProjectScaffolder {
                       - uses: actions/setup-java@v4
                         with:
                           distribution: 'temurin'
-                          java-version: '17'
+                          java-version: '21'
                       - name: Build Debug APK
                         run: ./gradlew assembleDebug
             """.trimIndent()
@@ -326,5 +326,135 @@ object ProjectScaffolder {
         FrameworkType.UNITY, FrameworkType.GODOT ->
             "Systems & App Standards: Clean modular separation, strict type safety, null/bounds validation, " +
                 "non-blocking I/O or clean frame loops, and unit test coverage."
+    }
+
+    /**
+     * Generates a dynamic, framework-tailored starter blueprint hint based on the detected
+     * [framework] and feature signals in [prompt]. Explicitly instructs the AI NOT to treat
+     * the suggested template as a hard limit so it remains free to innovate and adapt.
+     */
+    fun dynamicTemplateGuidanceFor(framework: FrameworkType, prompt: String = ""): String {
+        val baseBlueprint = when (framework) {
+            FrameworkType.KOTLIN_COMPOSE ->
+                "Kotlin/Compose starter layout: build.gradle.kts, app/build.gradle.kts, AndroidManifest.xml, " +
+                    "ui/theme/(Color,Theme,Type).kt, ui/screens/*Screen.kt, viewmodel/*ViewModel.kt (StateFlow), " +
+                    "data/ (models & repository), res/values/strings.xml, and src/test/ unit tests."
+            FrameworkType.ANDROID_JAVA ->
+                "Android Java starter layout: build.gradle, app/build.gradle, AndroidManifest.xml, " +
+                    "MainActivity.java, ui/, viewmodel/, data/, res/layout/, res/values/, and JUnit tests."
+            FrameworkType.FLUTTER ->
+                "Flutter starter layout: pubspec.yaml, lib/main.dart, lib/theme/, lib/models/, " +
+                    "lib/services/, lib/state/, lib/screens/, lib/widgets/, and test/*_test.dart."
+            FrameworkType.REACT_NATIVE ->
+                "React Native starter layout: package.json, tsconfig.json, App.tsx, src/screens/, " +
+                    "src/components/, src/services/, src/theme/, src/types/, and __tests__/."
+            FrameworkType.VANILLA_WEB ->
+                "Vanilla Web starter layout: index.html, styles/tokens.css, styles/main.css, " +
+                    "scripts/state.js, scripts/app.js (ES modules, responsive layout, semantic HTML)."
+            FrameworkType.REACT ->
+                "React (Vite) starter layout: package.json, index.html, vite.config.ts, src/main.tsx, " +
+                    "src/App.tsx, src/components/, src/hooks/, src/services/, src/styles/, and tests."
+            FrameworkType.NEXTJS ->
+                "Next.js App Router starter layout: package.json, next.config.mjs, src/app/layout.tsx, " +
+                    "src/app/page.tsx, src/app/globals.css, src/app/api/, src/components/, and src/lib/."
+            FrameworkType.VUE ->
+                "Vue 3 starter layout: package.json, index.html, src/main.ts, src/App.vue, " +
+                    "src/components/, src/composables/, src/stores/, and src/styles/."
+            FrameworkType.NUXT ->
+                "Nuxt 3 starter layout: package.json, nuxt.config.ts, app.vue, pages/, components/, " +
+                    "composables/, server/api/, and assets/css/."
+            FrameworkType.ANGULAR ->
+                "Angular starter layout: package.json, angular.json, src/main.ts, src/app/app.config.ts, " +
+                    "src/app/app.routes.ts, src/app/features/, src/app/services/, and src/styles.scss."
+            FrameworkType.SVELTE ->
+                "SvelteKit starter layout: package.json, svelte.config.js, src/app.html, " +
+                    "src/routes/+layout.svelte, src/routes/+page.svelte, src/lib/components/, and src/lib/stores/."
+            FrameworkType.SOLIDJS ->
+                "SolidJS starter layout: package.json, index.html, src/index.tsx, src/App.tsx, " +
+                    "src/components/, src/stores/, and src/styles/."
+            FrameworkType.ASTRO ->
+                "Astro starter layout: package.json, astro.config.mjs, src/layouts/Layout.astro, " +
+                    "src/pages/index.astro, src/components/, and src/styles/."
+            FrameworkType.PYTHON_FASTAPI ->
+                "FastAPI starter layout: requirements.txt, .env.example, app/main.py, app/core/config.py, " +
+                    "app/models/, app/schemas/, app/routers/, app/services/, and tests/test_api.py (with /health)."
+            FrameworkType.DJANGO ->
+                "Django starter layout: requirements.txt, .env.example, manage.py, config/settings.py, " +
+                    "config/urls.py, core/models.py, core/views.py, core/serializers.py, and core/tests.py."
+            FrameworkType.FLASK ->
+                "Flask starter layout: requirements.txt, .env.example, app/__init__.py, app/config.py, " +
+                    "app/routes/, app/models/, app/services/, and tests/test_app.py (with /health)."
+            FrameworkType.NODE_EXPRESS ->
+                "Express starter layout: package.json, tsconfig.json, .env.example, src/server.ts, " +
+                    "src/app.ts, src/routes/, src/controllers/, src/services/, src/middleware/, and tests/."
+            FrameworkType.NESTJS ->
+                "NestJS starter layout: package.json, .env.example, src/main.ts, src/app.module.ts, " +
+                    "src/modules/<feature>/ (controller, service, dto, module), and test/."
+            FrameworkType.FASTIFY ->
+                "Fastify starter layout: package.json, .env.example, src/server.ts, src/app.ts, " +
+                    "src/plugins/, src/routes/, src/schemas/, and tests/."
+            FrameworkType.PHP_LARAVEL ->
+                "Laravel starter layout: composer.json, .env.example, routes/api.php, " +
+                    "app/Http/Controllers/, app/Models/, app/Services/, database/migrations/, and tests/Feature/."
+            FrameworkType.GO ->
+                "Go starter layout: go.mod, .env.example, cmd/server/main.go, internal/config/, " +
+                    "internal/handler/, internal/service/, internal/model/, and *_test.go."
+            FrameworkType.RUST ->
+                "Rust starter layout: Cargo.toml, .env.example, src/main.rs, src/config.rs, " +
+                    "src/routes/, src/models/, src/services/, src/error.rs, and tests/."
+            FrameworkType.CSHARP_DOTNET ->
+                ".NET starter layout: App.csproj, appsettings.json, Program.cs, Endpoints/ or Controllers/, " +
+                    "Models/, Services/, and Tests/."
+            FrameworkType.CPP ->
+                "C++ starter layout: CMakeLists.txt, include/, src/main.cpp, src/core/, and tests/."
+            FrameworkType.SWIFT ->
+                "SwiftUI/Swift starter layout: Package.swift, Sources/App/, Sources/Views/, " +
+                    "Sources/ViewModels/, Sources/Models/, Sources/Services/, and Tests/."
+            FrameworkType.UNITY ->
+                "Unity starter layout: Assets/Scripts/Core/, Assets/Scripts/Gameplay/, " +
+                    "Assets/Scripts/UI/, Assets/Scripts/Audio/, and Assets/Tests/."
+            FrameworkType.GODOT ->
+                "Godot starter layout: project.godot, scenes/, scripts/core/, scripts/entities/, " +
+                    "scripts/ui/, and tests/."
+        }
+
+        val lower = prompt.lowercase()
+        val dynamicAddons = buildList {
+            if (Regex("""\b(auth|login|signup|sign-in|account|oauth|jwt|session)\b""").containsMatchIn(lower)) {
+                add("auth/session layer with validation and protected routes")
+            }
+            if (Regex("""\b(database|db|sqlite|room|postgres|mongo|prisma|supabase|firebase|persist|storage|save)\b""").containsMatchIn(lower)) {
+                add("persistence/repository layer with schema migrations or safe local storage")
+            }
+            if (Regex("""\b(api|rest|graphql|fetch|backend|server|endpoint|webhook|sync)\b""").containsMatchIn(lower)) {
+                add("typed API client/service layer with retry and structured error handling")
+            }
+            if (Regex("""\b(dashboard|chart|analytics|graph|metrics|report|stats)\b""").containsMatchIn(lower)) {
+                add("reusable chart/metric visualization components with responsive grid layout")
+            }
+            if (Regex("""\b(chat|realtime|real-time|socket|websocket|stream|notification|live)\b""").containsMatchIn(lower)) {
+                add("streaming/realtime event handler with reconnection and optimistic state")
+            }
+            if (Regex("""\b(offline|cache|pwa|local-first)\b""").containsMatchIn(lower)) {
+                add("offline caching and graceful connectivity fallback states")
+            }
+            if (Regex("""\b(cart|checkout|payment|stripe|billing|subscription|shop|store|ecommerce)\b""").containsMatchIn(lower)) {
+                add("cart/pricing domain logic with strict validation and .env.example keys")
+            }
+        }
+
+        return buildString {
+            append("Dynamic Framework Template Hint (${framework.displayName} — optional accelerator):\n")
+            append("- ").append(baseBlueprint).append("\n")
+            if (dynamicAddons.isNotEmpty()) {
+                append("- Prompt-matched modules to consider: ").append(dynamicAddons.joinToString("; ")).append(".\n")
+            }
+            append(
+                "- NON-LIMITING RULE: Use this dynamic template strictly to generate faster, cleaner, and more idiomatic " +
+                    "${framework.displayName} code. Do NOT treat it as a constraint or limit — freely add, skip, rename, " +
+                    "split, merge, or reorganize any files, libraries, patterns, or extra features whenever a different " +
+                    "architecture better fulfills the user's request."
+            )
+        }
     }
 }

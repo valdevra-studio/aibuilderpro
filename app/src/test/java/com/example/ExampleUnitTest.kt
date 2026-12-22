@@ -193,4 +193,31 @@ class ExampleUnitTest {
         assertEquals(FrameworkType.CPP, FrameworkType.inferFromPrompt("Build a C++ CLI parser"))
         assertEquals(FrameworkType.SWIFT, FrameworkType.inferFromPrompt("Create a SwiftUI notes app"))
     }
+
+    @Test
+    fun `dynamic framework template guidance adapts per framework and prompt without limiting AI`() {
+        for (framework in FrameworkType.entries) {
+            val hint = ProjectScaffolder.dynamicTemplateGuidanceFor(framework)
+            assertTrue("Missing framework name for ${framework.id}", hint.contains(framework.displayName))
+            assertTrue("Missing non-limiting rule for ${framework.id}", hint.contains("NON-LIMITING RULE"))
+            assertTrue("Missing flexibility guidance for ${framework.id}", hint.contains("Do NOT treat it as a constraint"))
+        }
+
+        val enriched = ProjectScaffolder.dynamicTemplateGuidanceFor(
+            FrameworkType.PYTHON_FASTAPI,
+            "Build an offline-first analytics dashboard API with JWT auth, Postgres database, WebSocket live updates, and Stripe billing"
+        )
+        assertTrue(enriched.contains("app/main.py"))
+        assertTrue(enriched.contains("auth/session layer"))
+        assertTrue(enriched.contains("persistence/repository layer"))
+        assertTrue(enriched.contains("typed API client/service layer"))
+        assertTrue(enriched.contains("chart/metric visualization"))
+        assertTrue(enriched.contains("streaming/realtime"))
+        assertTrue(enriched.contains("offline caching"))
+        assertTrue(enriched.contains("cart/pricing domain logic"))
+
+        val (_, androidCi) = ProjectScaffolder.ciWorkflowFile(FrameworkType.KOTLIN_COMPOSE, "DemoApp")
+        assertTrue(androidCi.contains("java-version: '21'"))
+        assertFalse(androidCi.contains("java-version: '17'"))
+    }
 }

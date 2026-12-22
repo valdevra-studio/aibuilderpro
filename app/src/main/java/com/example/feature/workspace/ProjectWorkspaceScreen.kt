@@ -327,6 +327,7 @@ fun ProjectWorkspaceScreen(
                             toolExecutor = container.agentToolExecutor,
                             aiEngine = container.unifiedAiEngine,
                             settingsPrefs = container.settingsPreferences,
+                            valdevra = container.valdevra,
                             embeddedInWorkspace = true,
                             sharedSessions = coordinator.terminalSessions,
                             sharedActiveSessionIdx = coordinator.activeTerminalSessionIndex,

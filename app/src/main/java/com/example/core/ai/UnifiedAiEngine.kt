@@ -11,10 +11,24 @@ import com.example.core.common.SettingsPreferences
 import com.example.core.database.StudioRepository
 import com.example.core.security.KeystoreVault
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flow
 import kotlinx.coroutines.withTimeout
+
+fun interface AiTelemetryListener {
+    fun onCallRecorded(
+        providerId: String,
+        modelId: String,
+        promptTokens: Long,
+        completionTokens: Long,
+        latencyMs: Long,
+        success: Boolean,
+        fallbackFromProviderId: String?,
+        errorMessage: String?
+    )
+}
 
 class UnifiedAiEngine(
     private val firebaseAdapter: FirebaseGeminiAdapter,
@@ -37,11 +51,28 @@ class UnifiedAiEngine(
         AiProviderType.OPENROUTER to OpenAiCompatibleAdapter(AiProviderType.OPENROUTER)
     ) + overrideAdapters
 
+    @Volatile
+    private var telemetryListener: AiTelemetryListener? = null
+
+    fun setTelemetryListener(listener: AiTelemetryListener?) {
+        telemetryListener = listener
+    }
+
+    private fun isTransientFreeApiError(message: String?): Boolean {
+        val msg = message?.lowercase().orEmpty()
+        return listOf(
+            "429", "rate limit", "rate-limit", "too many requests",
+            "503", "502", "504", "overloaded", "temporarily unavailable",
+            "timeout", "timed out", "connection reset"
+        ).any { it in msg }
+    }
+
     fun stream(
         provider: AiProviderType,
         request: AiRequest,
         profile: ResourceProfile,
-        autoFallback: Boolean
+        autoFallback: Boolean,
+        respectRequestParams: Boolean = false
     ): Flow<AiStreamEvent> = flow {
         val isOnline = hardwareMonitor.isOnline.value
         val startMs = System.currentTimeMillis()
@@ -50,14 +81,21 @@ class UnifiedAiEngine(
             val mergedSys = listOf(request.systemInstruction.trim(), savedSettings.customSystemPrompt.trim())
                 .filter { it.isNotEmpty() }
                 .joinToString("\n\n")
-            request.copy(
-                systemInstruction = mergedSys,
-                temperature = savedSettings.modelTemperature.toDouble(),
-                maxTokens = if (request.jsonMode) maxOf(request.maxTokens, savedSettings.modelMaxTokens) else savedSettings.modelMaxTokens,
-                topP = savedSettings.modelTopP.toDouble(),
-                stream = savedSettings.modelStreamingEnabled,
-                thinkingEffort = savedSettings.modelThinkingEffort
-            )
+            if (respectRequestParams) {
+                request.copy(
+                    systemInstruction = mergedSys,
+                    thinkingEffort = savedSettings.modelThinkingEffort
+                )
+            } else {
+                request.copy(
+                    systemInstruction = mergedSys,
+                    temperature = savedSettings.modelTemperature.toDouble(),
+                    maxTokens = if (request.jsonMode) maxOf(request.maxTokens, savedSettings.modelMaxTokens) else savedSettings.modelMaxTokens,
+                    topP = savedSettings.modelTopP.toDouble(),
+                    stream = savedSettings.modelStreamingEnabled,
+                    thinkingEffort = savedSettings.modelThinkingEffort
+                )
+            }
         } else {
             request
         }
@@ -86,8 +124,10 @@ class UnifiedAiEngine(
             return completed ?: throw IllegalStateException("${targetProvider.displayName} returned empty stream.")
         }
 
+        var fallbackFrom: String? = null
         try {
             val result = if (provider == AiProviderType.LITERT_OFFLINE || (!isOnline && autoFallback && offlineEngine.state.value.isLoaded)) {
+                if (provider != AiProviderType.LITERT_OFFLINE) fallbackFrom = provider.id
                 runOffline()
             } else {
                 if (!isOnline) {
@@ -95,37 +135,86 @@ class UnifiedAiEngine(
                         "Device is offline. Load a LiteRT-LM model in Settings → Offline AI or reconnect to the internet."
                     )
                 }
-                try {
-                    runCloud(provider, configuredRequest.modelId)
-                } catch (e: CancellationException) {
-                    throw e
-                } catch (e: Exception) {
-                    if (autoFallback && provider != AiProviderType.FIREBASE_GEMINI) {
-                        runCloud(AiProviderType.FIREBASE_GEMINI, AiProviderType.FIREBASE_GEMINI.defaultModel)
-                    } else {
+                var lastErr: Exception? = null
+                var cloudSuccess: AiStreamEvent.Completed? = null
+                val maxAttempts = if (autoFallback) 2 else 1
+                for (attempt in 1..maxAttempts) {
+                    try {
+                        cloudSuccess = runCloud(provider, configuredRequest.modelId)
+                        break
+                    } catch (e: CancellationException) {
                         throw e
+                    } catch (e: Exception) {
+                        lastErr = e
+                        if (attempt < maxAttempts && isTransientFreeApiError(e.message)) {
+                            delay(650L * attempt)
+                            continue
+                        }
+                        break
+                    }
+                }
+                cloudSuccess ?: run {
+                    val primaryErr = lastErr ?: IllegalStateException("${provider.displayName} request failed")
+                    if (!autoFallback) throw primaryErr
+                    fallbackFrom = provider.id
+                    try {
+                        if (provider != AiProviderType.FIREBASE_GEMINI) {
+                            runCloud(AiProviderType.FIREBASE_GEMINI, AiProviderType.FIREBASE_GEMINI.defaultModel)
+                        } else {
+                            throw primaryErr
+                        }
+                    } catch (ce: CancellationException) {
+                        throw ce
+                    } catch (fallbackErr: Exception) {
+                        if (offlineEngine.state.value.isLoaded) {
+                            runOffline()
+                        } else {
+                            throw primaryErr
+                        }
                     }
                 }
             }
 
+            val elapsed = System.currentTimeMillis() - startMs
             repository.recordUsage(
                 providerId = result.providerUsed.id,
                 modelName = result.modelUsed,
                 promptTokens = result.promptTokens,
                 completionTokens = result.completionTokens,
-                latencyMs = System.currentTimeMillis() - startMs,
+                latencyMs = elapsed,
                 success = true
+            )
+            telemetryListener?.onCallRecorded(
+                providerId = result.providerUsed.id,
+                modelId = result.modelUsed,
+                promptTokens = result.promptTokens.toLong(),
+                completionTokens = result.completionTokens.toLong(),
+                latencyMs = elapsed,
+                success = true,
+                fallbackFromProviderId = fallbackFrom,
+                errorMessage = null
             )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
+            val elapsed = System.currentTimeMillis() - startMs
             repository.recordUsage(
                 providerId = provider.id,
                 modelName = configuredRequest.modelId,
                 promptTokens = 0,
                 completionTokens = 0,
-                latencyMs = System.currentTimeMillis() - startMs,
+                latencyMs = elapsed,
                 success = false
+            )
+            telemetryListener?.onCallRecorded(
+                providerId = provider.id,
+                modelId = configuredRequest.modelId,
+                promptTokens = 0L,
+                completionTokens = 0L,
+                latencyMs = elapsed,
+                success = false,
+                fallbackFromProviderId = fallbackFrom,
+                errorMessage = e.localizedMessage
             )
             throw e
         }

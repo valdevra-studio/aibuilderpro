@@ -744,6 +744,55 @@ class ExampleRobolectricTest {
     }
 
     @Test
+    fun `dynamic framework templates toggle defaults on and persists changes in settings`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val container = AppContainer(context)
+        runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            container.settingsPreferences.setDynamicFrameworkTemplatesEnabled(true)
+        }
+
+        val initial = runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            container.settingsPreferences.settings.first()
+        }
+        assertTrue(initial.dynamicFrameworkTemplatesEnabled)
+
+        composeTestRule.setContent {
+            AppBuilderTheme {
+                SettingsScreen(
+                    settingsPrefs = container.settingsPreferences,
+                    vault = container.keystoreVault,
+                    hardwareMonitor = container.hardwareMonitor,
+                    aiEngine = container.unifiedAiEngine,
+                    offlineEngine = container.liteRtOfflineEngine,
+                    repository = container.repository,
+                    onBack = {}
+                )
+            }
+        }
+
+        composeTestRule.waitForIdle()
+        composeTestRule.onNodeWithTag("settings_cloud_ai_list")
+            .performScrollToNode(hasTestTag("dynamic_framework_templates_card"))
+        composeTestRule.onNodeWithTag("dynamic_framework_templates_switch").assertIsDisplayed()
+        composeTestRule.onNodeWithTag("dynamic_framework_templates_switch").performClick()
+
+        val disabled = runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            kotlinx.coroutines.withTimeout(3_000) {
+                container.settingsPreferences.settings.first { !it.dynamicFrameworkTemplatesEnabled }
+            }
+        }
+        assertFalse(disabled.dynamicFrameworkTemplatesEnabled)
+
+        composeTestRule.onNodeWithTag("dynamic_framework_templates_switch").performClick()
+        val reenabled = runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            kotlinx.coroutines.withTimeout(3_000) {
+                container.settingsPreferences.settings.first { it.dynamicFrameworkTemplatesEnabled }
+            }
+        }
+        assertTrue(reenabled.dynamicFrameworkTemplatesEnabled)
+    }
+
+    @Test
     fun `static analyzer handles kotlin raw strings, js templates, rust lifetimes, and jsx apostrophes cleanly`(): Unit = runBlocking {
         val context = ApplicationProvider.getApplicationContext<Context>()
         val storage = WorkspaceStorage(context)
@@ -2243,6 +2292,56 @@ class ExampleRobolectricTest {
                 runBlocking(Dispatchers.IO) { repo.deleteProject(pid) }
             }
             db.close()
+        }
+    }
+
+    @Test
+    fun `workspace storage enforces path hygiene and zip secret filtering`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val storage = WorkspaceStorage(context)
+        val projectId = "sec_test_${System.currentTimeMillis()}"
+        val targetId = "sec_import_${System.currentTimeMillis()}"
+        try {
+            // Reject null byte and backslash traversal
+            val nullRejected = runCatching { storage.resolveSafe(projectId, "src/Main.kt\u0000.txt") }.isFailure
+            assertTrue(nullRejected)
+            val backslashRejected = runCatching { storage.resolveSafe(projectId, "..\\outside.txt") }.isFailure
+            assertTrue(backslashRejected)
+
+            runBlocking(Dispatchers.IO) {
+                // Atomic write + export filtering
+                storage.writeFile(projectId, "src/App.kt", "fun ok() = true")
+                storage.writeFile(projectId, ".env.example", "# docs only")
+                storage.writeFile(projectId, ".env.local", "SECRET=nope")
+                storage.writeFile(projectId, "app/upload.jks", "keystore")
+
+                val out = java.io.ByteArrayOutputStream()
+                val exported = storage.exportProjectZip(projectId, out)
+                assertEquals(2, exported) // src/App.kt and .env.example only
+
+                // Build malicious ZIP containing traversal and internal meta entries
+                val mixedZip = java.io.ByteArrayOutputStream()
+                java.util.zip.ZipOutputStream(mixedZip).use { zos ->
+                    listOf(
+                        "src/Clean.kt" to "val clean = 1",
+                        ".aibuilder_meta/report.md" to "tampered",
+                        "..\\escape.txt" to "bad"
+                    ).forEach { (name, body) ->
+                        zos.putNextEntry(java.util.zip.ZipEntry(name))
+                        zos.write(body.toByteArray(Charsets.UTF_8))
+                        zos.closeEntry()
+                    }
+                }
+                val imported = storage.importProjectZip(targetId, java.io.ByteArrayInputStream(mixedZip.toByteArray()))
+                assertEquals(1, imported)
+                assertEquals("val clean = 1", storage.readFile(targetId, "src/Clean.kt"))
+                assertEquals("", storage.readInternalMeta(targetId, "report.md"))
+            }
+        } finally {
+            runBlocking(Dispatchers.IO) {
+                storage.deleteProjectWorkspace(projectId)
+                storage.deleteProjectWorkspace(targetId)
+            }
         }
     }
 }

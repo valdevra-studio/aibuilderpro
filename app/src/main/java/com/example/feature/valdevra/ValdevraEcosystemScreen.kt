@@ -105,6 +105,8 @@ fun ValdevraEcosystemScreen(
     val patchSnapshots by valdevra.safePatchEngine.snapshots.collectAsStateWithLifecycle()
     val lifecycleEvents by valdevra.eventBus.recentEvents.collectAsStateWithLifecycle()
     val sessions by valdevra.sessionManager.sessions.collectAsStateWithLifecycle()
+    val usageEntries by valdevra.usageTracker.entries.collectAsStateWithLifecycle()
+    val budgetLimitUsd by valdevra.usageTracker.budgetLimitUsd.collectAsStateWithLifecycle()
     val usageMetrics by usageMetricsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val remoteBuildUrl by remoteBuildUrlFlow.collectAsStateWithLifecycle(initialValue = "")
     val liveRemoteBuildStatus = remember(remoteBuildUrl, valdevra.remoteBuildAdapter) {
@@ -166,6 +168,10 @@ fun ValdevraEcosystemScreen(
                         snackbarHostState.let { host ->
                             scope.launch { host.showSnackbar(valdevra.pluginRegistry.runDiagnostics(id)) }
                         }
+                    },
+                    onExportRegistry = {
+                        clipboard.setText(AnnotatedString(valdevra.pluginRegistry.exportRegistryMarkdown()))
+                        scope.launch { snackbarHostState.showSnackbar("Plugin registry copied to clipboard") }
                     }
                 )
                 1 -> MemoryTab(
@@ -195,6 +201,15 @@ fun ValdevraEcosystemScreen(
                 2 -> ObservabilityTab(
                     traces = traces,
                     usageMetrics = usageMetrics,
+                    usageSummary = remember(usageEntries, budgetLimitUsd) { valdevra.usageTracker.summarize() },
+                    onSetBudgetLimit = { limit ->
+                        valdevra.usageTracker.setBudgetLimitUsd(limit)
+                        scope.launch {
+                            snackbarHostState.showSnackbar(
+                                if (limit == null) "Budget alert cleared" else "Budget alert set to $${"%.2f".format(limit)}"
+                            )
+                        }
+                    },
                     buildEnv = buildEnv,
                     remoteBuildStatus = liveRemoteBuildStatus,
                     artifactCount = artifacts.size,
@@ -256,7 +271,8 @@ private fun PluginsTab(
     plugins: List<com.valdevra.sdk.plugins.ValdevraPluginRecord>,
     tools: List<com.valdevra.sdk.plugins.ValdevraToolDefinition>,
     onToggle: (String, Boolean) -> Unit,
-    onDiagnostics: (String) -> Unit
+    onDiagnostics: (String) -> Unit,
+    onExportRegistry: () -> Unit
 ) {
     LazyColumn(
         modifier = Modifier.fillMaxSize(),
@@ -264,7 +280,21 @@ private fun PluginsTab(
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
         item {
-            Text("First-Party Plugins (${plugins.size})", style = MaterialTheme.typography.titleSmall, color = ElectricCyan)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Plugins (${plugins.size})", style = MaterialTheme.typography.titleSmall, color = ElectricCyan)
+                OutlinedButton(
+                    onClick = onExportRegistry,
+                    modifier = Modifier.testTag("eco_export_plugins_button")
+                ) {
+                    Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(6.dp))
+                    Text("Copy MD")
+                }
+            }
         }
         items(plugins, key = { it.metadata.id }) { rec ->
             Card(
@@ -453,6 +483,8 @@ private fun MemoryTab(
 private fun ObservabilityTab(
     traces: List<com.valdevra.sdk.observability.ValdevraTraceEvent>,
     usageMetrics: List<UsageMetricEntity>,
+    usageSummary: com.valdevra.sdk.routing.UsageSummary,
+    onSetBudgetLimit: (Double?) -> Unit,
     buildEnv: com.valdevra.sdk.templates.BuildEnvironmentCapabilities,
     remoteBuildStatus: String,
     artifactCount: Int,
@@ -499,18 +531,66 @@ private fun ObservabilityTab(
             }
         }
         item {
+            var budgetDraft by remember(usageSummary.budgetLimitUsd) {
+                mutableStateOf(usageSummary.budgetLimitUsd?.let { "%.2f".format(it) }.orEmpty())
+            }
             Card(
                 colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+                border = BorderStroke(
+                    1.dp,
+                    if (usageSummary.budgetExceeded) RoseError
+                    else if (usageSummary.budgetAlertThresholdReached) AmberWarning
+                    else MaterialTheme.colorScheme.outlineVariant
+                )
             ) {
-                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Text("Token & Cost Ledger (Recorded Usage)", style = MaterialTheme.typography.titleSmall, color = ElectricCyan)
-                    Text("Requests logged: ${usageMetrics.size} · Prompt: $totalPrompt · Completion: $totalCompletion", style = MaterialTheme.typography.bodySmall)
+                    Text("Room logged: ${usageMetrics.size} req · Prompt: $totalPrompt · Completion: $totalCompletion", style = MaterialTheme.typography.bodySmall)
                     Text(
-                        "Estimated Cost (Reference Table — Estimate Only): $${"%.4f".format(estCost)}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = AmberWarning
+                        "SDK session tracker: ${usageSummary.requestCount} req (${usageSummary.verifiedRequestCount} verified / ${usageSummary.estimatedRequestCount} est.) · Cached: ${usageSummary.cachedTokens}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
+                    Text(
+                        "Estimated Cost (Reference Table — Estimate Only): $${"%.4f".format(estCost + usageSummary.estimatedTotalCostUsd)}",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (usageSummary.budgetExceeded) RoseError else AmberWarning
+                    )
+                    if (usageSummary.budgetExceeded) {
+                        Text(
+                            "Budget limit exceeded ($${"%.2f".format(usageSummary.budgetLimitUsd ?: 0.0)}).",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = RoseError
+                        )
+                    } else if (usageSummary.budgetAlertThresholdReached) {
+                        Text(
+                            "Approaching budget limit (80%+ of $${"%.2f".format(usageSummary.budgetLimitUsd ?: 0.0)}).",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = AmberWarning
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        OutlinedTextField(
+                            value = budgetDraft,
+                            onValueChange = { budgetDraft = it },
+                            label = { Text("Alert limit (USD)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f).testTag("eco_budget_input")
+                        )
+                        OutlinedButton(
+                            onClick = {
+                                val parsed = budgetDraft.trim().toDoubleOrNull()
+                                onSetBudgetLimit(parsed)
+                            },
+                            modifier = Modifier.testTag("eco_budget_save_button")
+                        ) {
+                            Text("Set")
+                        }
+                    }
                 }
             }
         }

@@ -9,6 +9,7 @@ import com.example.core.database.StudioRepository
 import com.example.core.storage.ProjectIndexer
 import com.example.core.storage.StaticAnalyzer
 import com.example.core.storage.WorkspaceStorage
+import com.valdevra.sdk.Valdevra
 
 /**
  * Module: continuous-generation-core
@@ -22,7 +23,8 @@ class ContinuousGenerationCore(
     private val aiEngine: UnifiedAiEngine,
     private val builderEngine: AutonomousBuilderEngine,
     private val indexer: ProjectIndexer,
-    private val analyzer: StaticAnalyzer
+    private val analyzer: StaticAnalyzer,
+    private val valdevra: Valdevra? = null
 ) {
     val checkpointStore = GenerationCheckpointStore(database, storage)
     val streamBus = GenerationStreamBus()
@@ -42,18 +44,23 @@ class ContinuousGenerationCore(
     @Volatile
     private var protectExistingFiles: Boolean = true
 
+    @Volatile
+    private var dynamicFrameworkTemplatesEnabled: Boolean = true
+
     fun configureProvider(
         provider: AiProviderType,
         modelId: String,
         profile: ResourceProfile,
         autoFallbackEnabled: Boolean,
-        protectExisting: Boolean = true
+        protectExisting: Boolean = true,
+        dynamicFrameworkTemplates: Boolean = true
     ) {
         activeProvider = provider
         activeModelId = modelId
         activeProfile = profile
         autoFallback = autoFallbackEnabled
         protectExistingFiles = protectExisting
+        dynamicFrameworkTemplatesEnabled = dynamicFrameworkTemplates
     }
 
     val controller = ContinuousGenerationController(
@@ -72,7 +79,9 @@ class ContinuousGenerationCore(
                 modelId = activeModelId,
                 profile = activeProfile,
                 autoFallback = autoFallback,
-                protectExistingFiles = protectExistingFiles
+                protectExistingFiles = protectExistingFiles,
+                dynamicFrameworkTemplatesEnabled = dynamicFrameworkTemplatesEnabled,
+                valdevra = valdevra
             )
         },
         repository = repository

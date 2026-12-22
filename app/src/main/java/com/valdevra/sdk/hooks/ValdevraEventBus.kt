@@ -20,7 +20,12 @@ enum class LifecycleEventType(val label: String) {
     PATCH_APPLIED("Patch Applied"),
     PATCH_ROLLED_BACK("Patch Rolled Back"),
     REMOTE_BUILD_TRIGGERED("Remote Build"),
-    ARTIFACT_REGISTERED("Artifact Registered")
+    ARTIFACT_REGISTERED("Artifact Registered"),
+    BUILD_STARTED("Build Started"),
+    BUILD_COMPLETED("Build Completed"),
+    BUILD_FAILED("Build Failed"),
+    AI_REQUEST_COMPLETED("AI Request"),
+    PROVIDER_FAILOVER("Provider Failover")
 }
 
 @Serializable

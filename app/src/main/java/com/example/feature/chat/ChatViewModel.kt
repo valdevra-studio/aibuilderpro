@@ -5,6 +5,7 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
+import androidx.core.graphics.scale
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
@@ -636,12 +637,13 @@ class ChatViewModel(
                     val raw = BitmapFactory.decodeStream(stream, null, opts) ?: return@use
                     val scaled = if (raw.width > 1024 || raw.height > 1024) {
                         val ratio = minOf(1024f / raw.width, 1024f / raw.height)
-                        Bitmap.createScaledBitmap(
-                            raw,
+                        val resized = raw.scale(
                             (raw.width * ratio).toInt().coerceAtLeast(1),
                             (raw.height * ratio).toInt().coerceAtLeast(1),
                             true
                         )
+                        if (resized !== raw) raw.recycle()
+                        resized
                     } else raw
                     val attachment = PendingAttachment(
                         displayName = name,
@@ -769,6 +771,7 @@ class ChatViewModel(
                     remoteBuildUrl = currentSettings.remoteBuildServerUrl,
                     loopGenerationEnabled = currentSettings.loopGenerationEnabled,
                     maxLoopIterations = currentSettings.loopMaxIterations,
+                    dynamicFrameworkTemplatesEnabled = currentSettings.dynamicFrameworkTemplatesEnabled,
                     sessionKey = resolvedProject.id,
                     onStreamSummary = { summary ->
                         updateConvStream(convId) { it.copy(streamingReplyText = summary) }
@@ -903,7 +906,8 @@ class ChatViewModel(
                         modelId = modelId,
                         profile = currentSettings.resourceProfile,
                         autoFallbackEnabled = currentSettings.autoFallbackEnabled,
-                        protectExisting = currentSettings.continuousProtectExisting
+                        protectExisting = currentSettings.continuousProtectExisting,
+                        dynamicFrameworkTemplates = currentSettings.dynamicFrameworkTemplatesEnabled
                     )
                     val policyConfig = ApprovalPolicyConfig(
                         requireApprovalForProtectedOverwrite = currentSettings.continuousProtectExisting,
@@ -975,6 +979,7 @@ class ChatViewModel(
                         remoteBuildUrl = currentSettings.remoteBuildServerUrl,
                         loopGenerationEnabled = currentSettings.loopGenerationEnabled,
                         maxLoopIterations = currentSettings.loopMaxIterations,
+                        dynamicFrameworkTemplatesEnabled = currentSettings.dynamicFrameworkTemplatesEnabled,
                         sessionKey = convId,
                         preferredFramework = selectedFramework,
                         onStreamSummary = { summary ->
@@ -1033,6 +1038,7 @@ class ChatViewModel(
                         remoteBuildUrl = currentSettings.remoteBuildServerUrl,
                         loopGenerationEnabled = currentSettings.loopGenerationEnabled,
                         maxLoopIterations = currentSettings.loopMaxIterations,
+                        dynamicFrameworkTemplatesEnabled = currentSettings.dynamicFrameworkTemplatesEnabled,
                         sessionKey = resolvedProject.id,
                         onStreamSummary = { summary ->
                             updateConvStream(convId) { it.copy(streamingReplyText = summary) }
@@ -1083,6 +1089,7 @@ class ChatViewModel(
                         autoFallback = currentSettings.autoFallbackEnabled,
                         loopGenerationEnabled = currentSettings.loopGenerationEnabled,
                         maxLoopIterations = currentSettings.loopMaxIterations,
+                        dynamicFrameworkTemplatesEnabled = currentSettings.dynamicFrameworkTemplatesEnabled,
                         sessionKey = resolvedProject.id,
                         onStreamDelta = { partial ->
                             updateConvStream(convId) { it.copy(streamingReplyText = partial) }

@@ -18,6 +18,9 @@ import com.example.core.database.StudioRepository
 import com.example.core.storage.ProjectIndexer
 import com.example.core.storage.StaticAnalyzer
 import com.example.core.storage.WorkspaceStorage
+import com.valdevra.sdk.Valdevra
+import com.valdevra.sdk.core.ValdevraResult
+import com.valdevra.sdk.hooks.LifecycleEventType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.async
@@ -99,7 +102,9 @@ class EngineGenerationWorkDelegate(
     private val modelId: String = AiProviderType.FIREBASE_GEMINI.defaultModel,
     private val profile: ResourceProfile = ResourceProfile.BALANCED,
     private val autoFallback: Boolean = true,
-    private val protectExistingFiles: Boolean = true
+    private val protectExistingFiles: Boolean = true,
+    private val dynamicFrameworkTemplatesEnabled: Boolean = true,
+    private val valdevra: Valdevra? = null
 ) : GenerationWorkDelegate {
 
     override suspend fun analyzeAndPlan(
@@ -119,11 +124,40 @@ class EngineGenerationWorkDelegate(
             storage.listSourcePaths(existingProject.id).toSet()
         } else emptySet()
 
+        val execProfile = valdevra?.codegen?.profileFor(
+            providerId = provider.id,
+            modelId = modelId,
+            isOffline = provider.isOffline,
+            isLowEndDevice = profile == ResourceProfile.LOW_END,
+            isProLoop = true
+        )
+        val fastSpec = if (execProfile != null) {
+            valdevra.codegen.prepareFastPlanContext(
+                prompt = session.originalRequirements,
+                frameworkDisplayName = inferredFramework.displayName,
+                tier = execProfile.tier,
+                existingFilesCount = existingPaths.size
+            )
+        } else null
+        val sdkMemory = runCatching {
+            valdevra?.memoryStore?.retrieveRelevantContext(
+                query = session.originalRequirements,
+                projectId = existingProject?.id,
+                maxChars = 700
+            ).orEmpty()
+        }.getOrDefault("")
+
         val prompt = buildString {
             append("Analyze requirements and plan a complete modular software project.\n")
             append("Requirements:\n").append(session.originalRequirements).append("\n")
             if (preferredFramework != null) {
                 append("Required Framework: ${preferredFramework.id} (${preferredFramework.displayName}). Strictly use it.\n")
+            }
+            if (fastSpec != null) {
+                append("\n").append(fastSpec.compactSpecBlock).append("\n")
+            }
+            if (sdkMemory.isNotBlank()) {
+                append("\nRelevant SDK Memory:\n").append(sdkMemory).append("\n")
             }
             if (existingPaths.isNotEmpty()) {
                 append("Existing workspace files (${existingPaths.size}): ${existingPaths.take(40).joinToString(", ")}\n")
@@ -131,6 +165,11 @@ class EngineGenerationWorkDelegate(
             }
             append(ProLoopVerifier.PRO_ARCHITECTURE_DIRECTIVE).append("\n")
             append(ProjectScaffolder.proGuidelinesFor(inferredFramework)).append("\n")
+            if (dynamicFrameworkTemplatesEnabled) {
+                append("\n")
+                    .append(ProjectScaffolder.dynamicTemplateGuidanceFor(inferredFramework, session.originalRequirements))
+                    .append("\n")
+            }
             append(
                 """
                 Return ONLY a valid JSON object:
@@ -154,7 +193,10 @@ class EngineGenerationWorkDelegate(
                 systemInstruction = "You are ArchitectAgent & PlannerAgent. Output strictly valid JSON with dependencies, cohesive files, tests, and README.md.",
                 modelId = modelId,
                 jsonMode = true,
-                maxTokens = if (provider.isOffline) 2048 else 4096
+                temperature = execProfile?.planTemperature ?: 0.15,
+                maxTokens = execProfile?.planMaxTokens ?: if (provider.isOffline) 1024 else 3072,
+                freshContext = execProfile?.useFreshOfflineContext ?: provider.isOffline,
+                taskTag = "continuous_plan"
             ),
             onDelta = onDelta
         )
@@ -164,6 +206,12 @@ class EngineGenerationWorkDelegate(
         val effectivePlan = if (preferredFramework != null && parsed.framework != preferredFramework) {
             parsed.copy(framework = preferredFramework)
         } else parsed
+        valdevra?.eventBus?.emit(
+            type = LifecycleEventType.BUILD_STARTED,
+            subject = effectivePlan.projectName,
+            detail = "Continuous plan (${effectivePlan.files.size} files, tier=${execProfile?.tier?.label ?: "default"})",
+            projectId = existingProject?.id
+        )
 
         val project = existingProject ?: repository.createProject(
             name = effectivePlan.projectName,
@@ -221,7 +269,16 @@ class EngineGenerationWorkDelegate(
             indexer.buildContextForQuery(session.projectId, "${task.targetPath} ${task.title} ${task.purpose}", profile)
         } else null
 
-        val symbolSummary = existingBundle?.let { indexer.buildSymbolMapSummary(it.symbols, maxChars = 2_400) }.orEmpty()
+        val execProfile = valdevra?.codegen?.profileFor(
+            providerId = provider.id,
+            modelId = modelId,
+            isOffline = provider.isOffline,
+            isLowEndDevice = profile == ResourceProfile.LOW_END,
+            isProLoop = true
+        )
+        val symbolBudget = execProfile?.symbolBudgetChars ?: 2_400
+        val snippetBudget = execProfile?.snippetCharsPerFile ?: 1_600
+        val symbolSummary = existingBundle?.let { indexer.buildSymbolMapSummary(it.symbols, maxChars = symbolBudget) }.orEmpty()
         val existingTargetContent = if (session.projectId.isNotBlank() && task.targetPath.isNotBlank() && !task.targetPath.startsWith("__")) {
             runCatching { storage.readFile(session.projectId, task.targetPath, maxChars = 12_000) }.getOrNull().orEmpty()
         } else ""
@@ -242,6 +299,11 @@ class EngineGenerationWorkDelegate(
             if (session.projectArchitectureSummary.isNotBlank()) {
                 append("Architecture: ${session.projectArchitectureSummary}\n")
             }
+            if (dynamicFrameworkTemplatesEnabled) {
+                append("\n")
+                    .append(ProjectScaffolder.dynamicTemplateGuidanceFor(framework, session.originalRequirements))
+                    .append("\n")
+            }
             if (completedSummary.isNotBlank()) {
                 append("\nAlready Completed Modules (do NOT duplicate existing functionality):\n")
                 append(completedSummary).append("\n")
@@ -252,13 +314,13 @@ class EngineGenerationWorkDelegate(
             }
             if (existingBundle != null && existingBundle.selectedFiles.isNotEmpty()) {
                 append("\nRelevant Existing Context Files:\n")
-                existingBundle.selectedFiles.take(5).forEach { (p, body) ->
-                    append("--- $p ---\n").append(body.take(1_600)).append("\n\n")
+                existingBundle.selectedFiles.take(if (provider.isOffline) 3 else 5).forEach { (p, body) ->
+                    append("--- $p ---\n").append(body.take(snippetBudget)).append("\n\n")
                 }
             }
             if (existingTargetContent.isNotBlank()) {
                 append("\nCurrent Contents of ${task.targetPath} (preserve working code; use minimal <patch> if modifying):\n")
-                append(existingTargetContent.take(3_500)).append("\n")
+                append(existingTargetContent.take(if (provider.isOffline) 2_000 else 3_500)).append("\n")
             }
             if (knownErrors.isNotBlank()) {
                 append("\nCurrent Known Errors to Fix:\n").append(knownErrors).append("\n")
@@ -269,18 +331,22 @@ class EngineGenerationWorkDelegate(
             if (!task.lastError.isNullOrBlank()) {
                 append("Previous Failure to Resolve: ${task.lastError}\n")
             }
+            append("\n")
             append(
-                """
-
-                Emit complete code inside:
-                <file path="${task.targetPath}">
-                ...complete valid file content...
-                </file>
-                Or, for surgical repairs/modifications on existing files:
-                <patch path="${task.targetPath}">
-                <search>...</search>
-                <replace>...</replace>
-                </patch>
+                valdevra?.codegen?.buildCompactFileDirective(
+                    targetPaths = listOf(task.targetPath),
+                    language = framework.language,
+                    tier = execProfile?.tier ?: com.valdevra.sdk.codegen.GenerationTier.PRO_CLOUD
+                ) ?: """
+                    Emit complete code inside:
+                    <file path="${task.targetPath}">
+                    ...complete valid file content...
+                    </file>
+                    Or, for surgical repairs/modifications on existing files:
+                    <patch path="${task.targetPath}">
+                    <search>...</search>
+                    <replace>...</replace>
+                    </patch>
                 """.trimIndent()
             )
         }
@@ -291,7 +357,10 @@ class EngineGenerationWorkDelegate(
                 prompt = prompt,
                 systemInstruction = "You are ${task.assignedAgent.displayName} inside an autonomous continuous engineering loop. Produce complete, compilable, bug-free ${framework.language} code.",
                 modelId = modelId,
-                maxTokens = if (provider.isOffline) 3072 else 6144
+                temperature = execProfile?.codeTemperature ?: 0.25,
+                maxTokens = execProfile?.maxOutputTokens ?: if (provider.isOffline) 2048 else 6144,
+                freshContext = execProfile?.useFreshOfflineContext ?: provider.isOffline,
+                taskTag = "continuous_task"
             ),
             onDelta = onDelta
         )
@@ -302,7 +371,23 @@ class EngineGenerationWorkDelegate(
 
         val mutations = mutableListOf<ProposedFileMutation>()
         parsedFiles.forEach { (path, content) ->
-            mutations.add(ProposedFileMutation(path, ProCodeQualityValidator.sanitizeGeneratedFile(path, content), isPatch = false))
+            val pathCheck = valdevra?.safePatchEngine?.validatePath(path)
+            if (pathCheck !is ValdevraResult.Failure) {
+                mutations.add(ProposedFileMutation(path, ProCodeQualityValidator.sanitizeGeneratedFile(path, content), isPatch = false))
+            }
+        }
+        if (mutations.isEmpty() && parsedPatches.isEmpty() && raw.isNotBlank() && !task.targetPath.startsWith("__")) {
+            val recovered = valdevra?.codegen?.recoverSingleFileContent(raw) ?: raw.trim()
+            val pathCheck = valdevra?.safePatchEngine?.validatePath(task.targetPath)
+            if (recovered.isNotBlank() && pathCheck !is ValdevraResult.Failure) {
+                mutations.add(
+                    ProposedFileMutation(
+                        path = task.targetPath,
+                        content = ProCodeQualityValidator.sanitizeGeneratedFile(task.targetPath, recovered),
+                        isPatch = false
+                    )
+                )
+            }
         }
         if (parsedPatches.isNotEmpty()) {
             parsedPatches.groupBy { it.path }.forEach { (p, hunks) ->

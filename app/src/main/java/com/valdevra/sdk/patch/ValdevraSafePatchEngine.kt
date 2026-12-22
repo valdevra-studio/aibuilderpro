@@ -69,14 +69,18 @@ class ValdevraSafePatchEngine(
         val fileName = segments.last().lowercase()
         val isProtected = fileName == "local.properties" ||
             fileName == "signing.properties" ||
+            fileName == "secrets.properties" ||
             fileName == ".env" ||
             fileName.startsWith(".env.") ||
             fileName == "debug.keystore" ||
             fileName == "debug.keystore.base64" ||
             fileName == "google-services.json" ||
+            fileName == "google_services.json" ||
             fileName.endsWith(".jks") ||
             fileName.endsWith(".keystore") ||
             fileName.endsWith(".p12") ||
+            fileName.endsWith(".p8") ||
+            fileName.endsWith(".pfx") ||
             fileName.endsWith(".pem") ||
             fileName.endsWith(".key") ||
             lower.startsWith(".git/")
@@ -127,6 +131,51 @@ class ValdevraSafePatchEngine(
         )
         _snapshots.update { (listOf(snapshot) + it).take(maxSnapshots) }
         return ValdevraResult.Success(PatchApplicationResult(snapshot = snapshot, updatedContent = updated))
+    }
+
+    /**
+     * Atomically validates every patch request in a batch before applying any of them
+     * or recording rollback snapshots.
+     */
+    fun applyBatchPatch(requests: List<PatchRequest>): ValdevraResult<List<PatchApplicationResult>> {
+        if (requests.isEmpty()) {
+            return ValdevraResult.Failure("EMPTY_BATCH", "Patch batch cannot be empty.")
+        }
+        val prepared = mutableListOf<PatchApplicationResult>()
+        for (req in requests) {
+            val pathResult = validatePath(req.relativePath)
+            if (pathResult is ValdevraResult.Failure) return pathResult
+            val safePath = (pathResult as ValdevraResult.Success).value
+            if (req.targetSnippet.isEmpty()) {
+                return ValdevraResult.Failure("EMPTY_TARGET", "Patch target snippet cannot be empty for '$safePath'.")
+            }
+            val occurrences = countOccurrences(req.originalContent, req.targetSnippet)
+            if (occurrences == 0) {
+                return ValdevraResult.Failure("ANCHOR_NOT_FOUND", "Target snippet not found in '$safePath'.")
+            }
+            if (occurrences > 1 && !req.allowMultiple) {
+                return ValdevraResult.Failure("AMBIGUOUS_ANCHOR", "Target snippet matched $occurrences locations in '$safePath'.")
+            }
+            val updated = if (req.allowMultiple) {
+                req.originalContent.replace(req.targetSnippet, req.replacementSnippet)
+            } else {
+                req.originalContent.replaceFirst(req.targetSnippet, req.replacementSnippet)
+            }
+            val (added, removed, diff) = computeLineDiff(req.originalContent, updated)
+            val snapshot = PatchSnapshot(
+                relativePath = safePath,
+                description = req.description.ifBlank { "Batch incremental patch" },
+                previousContent = req.originalContent,
+                newContent = updated,
+                linesAdded = added,
+                linesRemoved = removed,
+                diffPreview = diff
+            )
+            prepared.add(PatchApplicationResult(snapshot = snapshot, updatedContent = updated))
+        }
+        val newSnapshots = prepared.map { it.snapshot }.reversed()
+        _snapshots.update { (newSnapshots + it).take(maxSnapshots) }
+        return ValdevraResult.Success(prepared)
     }
 
     fun rollback(snapshotId: String): ValdevraResult<PatchSnapshot> {

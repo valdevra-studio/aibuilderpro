@@ -10,24 +10,25 @@ To keep Android builds fast and reliable in constrained environments, the SDK pa
 | --- | --- | --- |
 | `com.valdevra.sdk:valdevra-bom:1.0.0` | Platform BOM | Aligns all Valdevra SDK module versions |
 | `com.valdevra.sdk:valdevra-core` | `com.valdevra.sdk.core` | `ValdevraResult`, `AgentDefinition`, `ValdevraAgent.builder()`, `ValdevraSecurityPolicy`, test/evaluation schemas |
-| `com.valdevra.sdk:valdevra-agent` | `com.valdevra.sdk.agent` | `ValdevraAgentRegistry`, capability-based selection, versioning/rollback, JSON import/export, `ValdevraAgentEvaluator` |
+| `com.valdevra.sdk:valdevra-agent` | `com.valdevra.sdk.agent` | `ValdevraAgentRegistry`, capability-based selection, versioning/rollback, JSON import/export, `ValdevraAgentEvaluator` (typed `outputSchema` checks & provider compatibility) |
 | `com.valdevra.sdk:valdevra-orchestration` | `com.valdevra.sdk.orchestration` | `ValdevraOrchestrator`, parallel wave execution, typed secret-redacted messages, customizable QA/security planning, delegation guards, deadlock detection, mid-wave token budgets, Markdown export |
-| `com.valdevra.sdk:valdevra-workflow` | `com.valdevra.sdk.workflow` | 24-node DAG model, node-pinned validator, topological executor, conditional branching, bounded loops, approval gates, Quality Gate Test node, workflow cloning, JSON & Markdown export |
-| `com.valdevra.sdk:valdevra-memory` | `com.valdevra.sdk.memory` | Scoped memory (`AGENT`, `PROJECT`, `SESSION`, `TASK`, `PREFERENCE`, `ARCHITECTURE`, `DECISION`, `KNOWN_ISSUE`), TTL expiration, automatic secret rejection |
-| `com.valdevra.sdk:valdevra-plugins` | `com.valdevra.sdk.plugins` | First-party plugin registry, dependency checks, diagnostics, and 12-tool registry |
-| `com.valdevra.sdk:valdevra-routing` | `com.valdevra.sdk.routing` | Complexity classifier, offline-first model router, estimate-only pricing reference |
-| `com.valdevra.sdk:valdevra-templates` | `com.valdevra.sdk.templates` | Native Kotlin/Compose/Room/Retrofit/Valdevra-Host project templates + honest build environment detector |
+| `com.valdevra.sdk:valdevra-workflow` | `com.valdevra.sdk.workflow` | 24-node DAG model, node-pinned validator (dead ends, duplicate edges, loop caps, branch checks, workspace path safety), topological executor, conditional branching, bounded loops, approval gates, Quality Gate Test node, workflow cloning, JSON & Markdown export |
+| `com.valdevra.sdk:valdevra-memory` | `com.valdevra.sdk.memory` | Scoped memory (`AGENT`, `PROJECT`, `SESSION`, `TASK`, `PREFERENCE`, `ARCHITECTURE`, `DECISION`, `KNOWN_ISSUE`), relevance-ranked retrieval, scope clearing, TTL expiration, automatic secret rejection |
+| `com.valdevra.sdk:valdevra-plugins` | `com.valdevra.sdk.plugins` | First-party + custom plugin registry, semantic version compatibility, dependency-safe deactivation, agent tool authorization checks, Markdown export, and 12-tool registry |
+| `com.valdevra.sdk:valdevra-routing` | `com.valdevra.sdk.routing` | Complexity classifier, health-aware failover model router, cached-token estimate-only pricing reference, and `ValdevraUsageTracker` with live `ProviderHealthRecord` tracking and budget alerts |
+| `com.valdevra.sdk:valdevra-codegen` | `com.valdevra.sdk.codegen` | `ValdevraCodegenEngine`: tier-aware profiles for LiteRT-LM / free APIs / pro cloud, deterministic pre-spec (`prepareFastPlanContext`), compact file directives, JSON defect repair, raw single-file recovery, transient error retry detection, and build telemetry |
+| `com.valdevra.sdk:valdevra-templates` | `com.valdevra.sdk.templates` | 10 native Kotlin/Compose/Room/Retrofit/Auth/Notifications/Clean/Chat/Dashboard/Valdevra-Host project templates + honest build environment detector |
 | `com.valdevra.sdk:valdevra-observability` | `com.valdevra.sdk.observability` | Secret-redacted trace ring buffer and Markdown diagnostics exporter |
-| `com.valdevra.sdk:valdevra-security` | `com.valdevra.sdk.security` | Secret & Play-policy file auditor, prompt-injection defense detector |
-| `com.valdevra.sdk:valdevra-diagnostics` | `com.valdevra.sdk.diagnostics` | Kotlin compiler error, Gradle dependency & Android stacktrace root-cause analyzer |
+| `com.valdevra.sdk:valdevra-security` | `com.valdevra.sdk.security` | Secret, TLS, WebView, storage, & Play-policy file auditor with Markdown export, plus prompt-injection defense detector |
+| `com.valdevra.sdk:valdevra-diagnostics` | `com.valdevra.sdk.diagnostics` | Kotlin/Java compiler error, Gradle dependency, Jetpack Compose runtime, and fatal Android Logcat stacktrace root-cause analyzer with related stack frames and Markdown reporting |
 | `com.valdevra.sdk:valdevra-build` | `com.valdevra.sdk.ci` | Honest `RemoteBuildAdapter`, dynamic settings adapter, unconfigured fallback, HTTPS OkHttp CI webhook adapter |
-| `com.valdevra.sdk:valdevra-patch` | `com.valdevra.sdk.patch` | `ValdevraSafePatchEngine`, strict credential/signing path hygiene, unique-anchor incremental patches, prefix/suffix-trimmed diffs, rollback snapshots with provenance |
+| `com.valdevra.sdk:valdevra-patch` | `com.valdevra.sdk.patch` | `ValdevraSafePatchEngine`, strict credential/signing path hygiene, atomic batch patches, unique-anchor incremental patches, prefix/suffix-trimmed diffs, rollback snapshots with provenance |
 | `com.valdevra.sdk:valdevra-artifacts` | `com.valdevra.sdk.artifacts` | `ValdevraArtifactRegistry`, SHA-256 provenance metadata, Markdown manifest export |
-| `com.valdevra.sdk:valdevra-hooks` | `com.valdevra.sdk.hooks` | `ValdevraEventBus`, typed secret-redacted lifecycle events (`SharedFlow` + recent buffer) wired across agents, workflows, orchestration, patches, audits, and builds |
+| `com.valdevra.sdk:valdevra-hooks` | `com.valdevra.sdk.hooks` | `ValdevraEventBus`, typed secret-redacted lifecycle events (`SharedFlow` + recent buffer) wired across agents, workflows, orchestration, patches, audits, host AI calls, provider failovers, and autonomous builds |
 | `com.valdevra.sdk:valdevra-session` | `com.valdevra.sdk.session` | `ValdevraSessionManager`, bounded secret-redacted multi-step sessions & automatic checkpoints |
-| `com.valdevra.sdk:valdevra-discovery` | `com.valdevra.sdk.discovery` | `ValdevraModelCatalog`, honest metadata for 10 supported provider adapters |
+| `com.valdevra.sdk:valdevra-discovery` | `com.valdevra.sdk.discovery` | `ValdevraModelCatalog`, honest metadata (streaming, structured JSON, vision/modalities) for 10 supported provider adapters with capability filtering |
 | `com.valdevra.sdk:valdevra-testing` | `com.valdevra.sdk.testing` | `ValdevraQualityGate`, 6 independent static/security/stub/test/secret-file/a11y verification checks & Markdown reports |
-| `com.valdevra.sdk:valdevra-planner` | `com.valdevra.sdk.planner` | Complexity-scaled requirement analyzer extracting screens, models, permissions, and clarifying questions |
+| `com.valdevra.sdk:valdevra-planner` | `com.valdevra.sdk.planner` | Complexity-scaled requirement analyzer extracting screens, models, user roles, background work, offline capability, permissions, clarifying questions, and Markdown plans |
 | `com.valdevra.sdk:valdevra-persistence` | `com.valdevra.sdk.persistence` | Room DAO adapters implementing the SDK backend interfaces |
 
 See `docs/valdevra-publishing.gradle.kts` for the reference Maven Publish, Sources JAR, POM metadata, and GPG signing setup.

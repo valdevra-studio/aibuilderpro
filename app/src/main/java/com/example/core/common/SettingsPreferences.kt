@@ -36,7 +36,8 @@ data class StudioSettings(
     val continuousRequireDepApproval: Boolean = true,
     val continuousMaxConcurrency: Int = 3,
     val continuousMaxRetries: Int = 3,
-    val continuousTokenBudget: Long = 120_000L
+    val continuousTokenBudget: Long = 120_000L,
+    val dynamicFrameworkTemplatesEnabled: Boolean = true
 )
 
 class SettingsPreferences(private val context: Context) {
@@ -65,6 +66,7 @@ class SettingsPreferences(private val context: Context) {
         val CONTINUOUS_MAX_CONCURRENCY = stringPreferencesKey("continuous_max_concurrency")
         val CONTINUOUS_MAX_RETRIES = stringPreferencesKey("continuous_max_retries")
         val CONTINUOUS_TOKEN_BUDGET = stringPreferencesKey("continuous_token_budget")
+        val DYNAMIC_FRAMEWORK_TEMPLATES = booleanPreferencesKey("dynamic_framework_templates_enabled")
     }
 
     val settings: Flow<StudioSettings> = context.studioPrefsDataStore.data.map { prefs ->
@@ -97,7 +99,8 @@ class SettingsPreferences(private val context: Context) {
             continuousRequireDepApproval = prefs[Keys.CONTINUOUS_REQUIRE_DEP_APPROVAL] ?: true,
             continuousMaxConcurrency = prefs[Keys.CONTINUOUS_MAX_CONCURRENCY]?.toIntOrNull()?.coerceIn(1, 4) ?: 3,
             continuousMaxRetries = prefs[Keys.CONTINUOUS_MAX_RETRIES]?.toIntOrNull()?.coerceIn(1, 5) ?: 3,
-            continuousTokenBudget = prefs[Keys.CONTINUOUS_TOKEN_BUDGET]?.toLongOrNull()?.coerceIn(10_000L, 500_000L) ?: 120_000L
+            continuousTokenBudget = prefs[Keys.CONTINUOUS_TOKEN_BUDGET]?.toLongOrNull()?.coerceIn(10_000L, 500_000L) ?: 120_000L,
+            dynamicFrameworkTemplatesEnabled = prefs[Keys.DYNAMIC_FRAMEWORK_TEMPLATES] ?: true
         )
     }
 
@@ -199,5 +202,9 @@ class SettingsPreferences(private val context: Context) {
             it[Keys.CONTINUOUS_MAX_RETRIES] = maxRetries.coerceIn(1, 5).toString()
             it[Keys.CONTINUOUS_TOKEN_BUDGET] = tokenBudget.coerceIn(10_000L, 500_000L).toString()
         }
+    }
+
+    suspend fun setDynamicFrameworkTemplatesEnabled(enabled: Boolean) {
+        context.studioPrefsDataStore.edit { it[Keys.DYNAMIC_FRAMEWORK_TEMPLATES] = enabled }
     }
 }

@@ -571,9 +571,11 @@ class ValdevraSdkAcceptanceTest {
         assertTrue(complex.integrations.any { "WorkManager" in it })
 
         val templates = ValdevraTemplateCatalog.templates()
-        assertEquals(6, templates.size)
+        assertEquals(10, templates.size)
         assertTrue(templates.any { it.id == "tpl_workmanager_sync" })
         assertTrue(templates.any { it.id == "tpl_m3_dashboard" })
+        assertTrue(templates.any { it.id == "tpl_credential_auth_app" })
+        assertTrue(templates.any { it.id == "tpl_clean_architecture_app" })
     }
 
     @Test
@@ -1144,7 +1146,7 @@ class ValdevraSdkAcceptanceTest {
     @Test
     fun allTemplates_passFullQualityGate_and_ecosystemTemplatesTabFiltersWithBadges() {
         val templates = ValdevraTemplateCatalog.templates()
-        assertEquals(6, templates.size)
+        assertEquals(10, templates.size)
         templates.forEach { tpl ->
             val qg = com.valdevra.sdk.testing.ValdevraQualityGate.evaluate(tpl.id, tpl.files)
             assertTrue("Template ${tpl.id} failed required gate", qg.gatePassed)
@@ -1168,7 +1170,7 @@ class ValdevraSdkAcceptanceTest {
         composeRule.onNodeWithTag("eco_tab_templates").performClick()
         composeRule.waitForIdle()
 
-        composeRule.onNodeWithText("Native Android Templates (6/6)").assertIsDisplayed()
+        composeRule.onNodeWithText("Native Android Templates (10/10)").assertIsDisplayed()
         composeRule.onNodeWithTag("templates_list").performScrollToNode(hasText("Quality Gate 6/6 · Verified", substring = true))
         composeRule.onAllNodes(hasText("Quality Gate 6/6 · Verified", substring = true)).let {
             assertTrue(it.fetchSemanticsNodes().isNotEmpty())
@@ -1184,6 +1186,7 @@ class ValdevraSdkAcceptanceTest {
         composeRule.onNodeWithTag("templates_list").performScrollToNode(hasTestTag("template_cat_all"))
         composeRule.onNodeWithTag("template_cat_all").performClick()
         composeRule.waitForIdle()
+        composeRule.onNodeWithTag("templates_list").performScrollToNode(hasTestTag("templates_search_input"))
         composeRule.onNodeWithTag("templates_search_input").performTextInput("WorkManager")
         composeRule.waitForIdle()
         composeRule.onNodeWithTag("templates_list").performScrollToNode(hasTestTag("scaffold_tpl_workmanager_sync"))
@@ -1238,4 +1241,475 @@ class ValdevraSdkAcceptanceTest {
             }
         }
     }
+
+    @Test
+    fun `error analyzer parses fatal logcat compose errors and related stack frames`() {
+        val logcat = """
+            12-22 14:10:02.123  4321  4321 E AndroidRuntime: FATAL EXCEPTION: main
+            java.lang.IllegalStateException: CompositionLocal LocalTheme not present
+                at com.demo.ui.HomeScreenKt.HomeScreen(HomeScreen.kt:42)
+                at com.demo.MainActivity.onCreate(MainActivity.kt:19)
+        """.trimIndent()
+        val results = com.valdevra.sdk.diagnostics.ValdevraErrorAnalyzer.analyze(logcat)
+        assertTrue(results.isNotEmpty())
+        val first = results.first()
+        assertEquals(com.valdevra.sdk.diagnostics.ErrorCategory.COMPOSE_RUNTIME, first.category)
+        assertTrue(first.isFatal)
+        assertEquals("HomeScreen.kt", first.filePath)
+        assertEquals(42, first.line)
+        assertTrue(first.relatedFiles.contains("MainActivity.kt"))
+        val md = com.valdevra.sdk.diagnostics.ValdevraErrorAnalyzer.formatReportMarkdown(results)
+        assertTrue(md.contains("[FATAL]"))
+        assertTrue(md.contains("HomeScreen.kt:42"))
+    }
+
+    @Test
+    fun `model router fails over unhealthy provider and usage tracker fires budget alerts`() {
+        val decision = com.valdevra.sdk.routing.ValdevraModelRouter.route(
+            com.valdevra.sdk.routing.ModelRoutingRequest(
+                complexity = com.valdevra.sdk.routing.TaskComplexity.COMPLEX,
+                preferredProviderId = "openai",
+                preferredModelId = "gpt-4o",
+                isOnline = true,
+                offlineModelLoaded = true,
+                unhealthyProviderIds = setOf("openai")
+            )
+        )
+        assertEquals("firebase_gemini", decision.providerId)
+        assertTrue(decision.rationale.contains("unhealthy", ignoreCase = true))
+
+        val tracker = com.valdevra.sdk.routing.ValdevraUsageTracker()
+        tracker.setBudgetLimitUsd(0.10)
+        tracker.record(
+            providerId = "openai",
+            modelId = "gpt-4o",
+            promptTokens = 20_000,
+            completionTokens = 5_000,
+            cachedTokens = 10_000,
+            projectId = "proj_budget",
+            agentId = "agent_coder",
+            isVerifiedProviderUsage = true
+        )
+        val summary = tracker.summarize(projectId = "proj_budget", agentId = "agent_coder")
+        assertEquals(1, summary.verifiedRequestCount)
+        assertEquals(0, summary.estimatedRequestCount)
+        assertEquals(10_000L, summary.cachedTokens)
+        assertTrue(summary.budgetAlertThresholdReached)
+        assertTrue(summary.estimatedTotalCostUsd > 0.08)
+    }
+
+    @Test
+    fun `plugin registry enforces version compatibility dependency-safe disable and tool permissions`() = runBlocking {
+        val registry = com.valdevra.sdk.plugins.ValdevraPluginRegistry()
+        registry.hydrate()
+
+        // Incompatible minSdkVersion rejected
+        val badVer = registry.registerCustomPlugin(
+            com.valdevra.sdk.plugins.ValdevraPluginMetadata(
+                id = "custom.future",
+                name = "Future Plugin",
+                version = "2.0.0",
+                category = com.valdevra.sdk.plugins.PluginCategory.QUALITY,
+                description = "Requires newer SDK",
+                minSdkVersion = "9.0.0"
+            )
+        )
+        assertTrue(badVer is com.valdevra.sdk.core.ValdevraResult.Failure)
+
+        // Custom plugin depending on kotlin_compose succeeds
+        val okPlugin = registry.registerCustomPlugin(
+            com.valdevra.sdk.plugins.ValdevraPluginMetadata(
+                id = "custom.lint.plus",
+                name = "Lint Plus",
+                version = "1.0.0",
+                category = com.valdevra.sdk.plugins.PluginCategory.QUALITY,
+                description = "Extra Compose lint rules",
+                dependsOnPluginIds = setOf("valdevra.plugin.kotlin_compose"),
+                minSdkVersion = "1.0.0"
+            )
+        )
+        assertTrue(okPlugin is com.valdevra.sdk.core.ValdevraResult.Success)
+
+        // Cannot disable kotlin_compose while active plugins depend on it
+        val blockedDisable = registry.setEnabled("valdevra.plugin.kotlin_compose", false)
+        assertTrue(blockedDisable.contains("Disable dependent plugin", ignoreCase = true))
+
+        // Tool authorization report catches missing and unauthorized tools
+        val toolReg = com.valdevra.sdk.plugins.ValdevraToolRegistry()
+        val authReport = toolReg.validateAgentTools(
+            requestedToolNames = setOf("read_file", "delete_file", "nonexistent_tool"),
+            agentPermissions = setOf(com.valdevra.sdk.core.AgentPermission.FILE_READ)
+        )
+        assertFalse(authReport.isFullyAuthorized)
+        assertEquals(listOf("read_file"), authReport.authorizedTools)
+        assertEquals(listOf("nonexistent_tool"), authReport.missingTools)
+        assertTrue(authReport.deniedTools.containsKey("delete_file"))
+
+        // Unregister custom plugin succeeds
+        assertTrue(registry.unregisterCustomPlugin("custom.lint.plus") is com.valdevra.sdk.core.ValdevraResult.Success)
+    }
+
+    @Test
+    fun `requirement analyzer extracts user roles background work and offline capability`() {
+        val analysis = com.valdevra.sdk.planner.ValdevraRequirementAnalyzer.analyze(
+            "Build an offline-first clinic reminder app with login for doctors and admin dashboard"
+        )
+        assertTrue(analysis.offlineCapable)
+        assertTrue(analysis.userRoles.any { it.contains("Authenticated") })
+        assertTrue(analysis.userRoles.any { it.contains("Admin") })
+        assertTrue(analysis.backgroundWork.isNotEmpty())
+        val md = analysis.formatMarkdown()
+        assertTrue(md.contains("Offline-capable:** Yes"))
+    }
+
+    @Test
+    fun `all ten native android templates pass quality gate and model catalog matches adapter capabilities`() {
+        val templates = ValdevraTemplateCatalog.templates()
+        assertEquals(10, templates.size)
+        templates.forEach { tpl ->
+            val report = com.valdevra.sdk.testing.ValdevraQualityGate.evaluate(tpl.id, tpl.files)
+            assertTrue("Template ${tpl.id} failed quality gate: ${report.checks}", report.gatePassed)
+            assertEquals("Template ${tpl.id} should pass all 6 checks: ${report.checks}", report.totalCount, report.passedCount)
+        }
+
+        val structuredProviders = com.valdevra.sdk.discovery.ValdevraModelCatalog
+            .findCapableProviders(requireStructuredOutput = true)
+            .map { it.providerId }
+        assertTrue(structuredProviders.containsAll(listOf("firebase_gemini", "openai", "gemini_api", "deepseek", "groq")))
+
+        val visionProviders = com.valdevra.sdk.discovery.ValdevraModelCatalog
+            .findCapableProviders(requireVision = true)
+            .map { it.providerId }
+        assertEquals(listOf("firebase_gemini"), visionProviders)
+
+        val localProviders = com.valdevra.sdk.discovery.ValdevraModelCatalog
+            .findCapableProviders(requireLocal = true)
+            .map { it.providerId }
+        assertEquals(listOf("litert_offline"), localProviders)
+    }
+
+    @Test
+    fun `workflow validator catches duplicate edges dead ends high loop bounds missing branches and unsafe paths`() {
+        val engine = com.valdevra.sdk.workflow.ValdevraWorkflowEngine()
+        val nodes = listOf(
+            com.valdevra.sdk.workflow.WorkflowNode(id = "n_start", type = com.valdevra.sdk.workflow.WorkflowNodeType.START, label = "Start"),
+            com.valdevra.sdk.workflow.WorkflowNode(id = "n_loop", type = com.valdevra.sdk.workflow.WorkflowNodeType.LOOP, label = "RetryLoop", maxIterations = 250),
+            com.valdevra.sdk.workflow.WorkflowNode(id = "n_cond", type = com.valdevra.sdk.workflow.WorkflowNodeType.CONDITION, label = "Check", conditionExpression = "ok == true"),
+            com.valdevra.sdk.workflow.WorkflowNode(id = "n_file", type = com.valdevra.sdk.workflow.WorkflowNodeType.FILE_OPERATION, label = "WriteUnsafe", targetPath = "../secret.txt"),
+            com.valdevra.sdk.workflow.WorkflowNode(id = "n_end", type = com.valdevra.sdk.workflow.WorkflowNodeType.END, label = "End")
+        )
+        val edges = listOf(
+            com.valdevra.sdk.workflow.WorkflowEdge(fromNodeId = "n_start", toNodeId = "n_loop"),
+            com.valdevra.sdk.workflow.WorkflowEdge(fromNodeId = "n_start", toNodeId = "n_loop"), // duplicate
+            com.valdevra.sdk.workflow.WorkflowEdge(fromNodeId = "n_loop", toNodeId = "n_cond"),
+            com.valdevra.sdk.workflow.WorkflowEdge(fromNodeId = "n_cond", toNodeId = "n_file", conditionLabel = "true"), // only 1 branch
+            com.valdevra.sdk.workflow.WorkflowEdge(fromNodeId = "n_cond", toNodeId = "n_end", conditionLabel = "false"),
+            com.valdevra.sdk.workflow.WorkflowEdge(fromNodeId = "n_end", toNodeId = "n_start") // start incoming
+        )
+        val wf = com.valdevra.sdk.workflow.WorkflowDefinition(
+            name = "DiagnosticTestFlow",
+            nodes = nodes,
+            edges = edges
+        )
+        val issues = engine.validate(wf)
+        assertTrue(issues.any { it.level == com.valdevra.sdk.workflow.ValidationLevel.WARNING && it.message.contains("Duplicate edge") })
+        assertTrue(issues.any { it.level == com.valdevra.sdk.workflow.ValidationLevel.WARNING && it.message.contains("incoming edges") })
+        assertTrue(issues.any { it.level == com.valdevra.sdk.workflow.ValidationLevel.WARNING && it.message.contains("dead end") })
+        assertTrue(issues.any { it.level == com.valdevra.sdk.workflow.ValidationLevel.WARNING && it.message.contains("high maxIterations") })
+        assertTrue(issues.any { it.level == com.valdevra.sdk.workflow.ValidationLevel.ERROR && it.message.contains("unsafe path") })
+
+        // Verify a single-branch condition/router also triggers warning
+        val singleBranchWf = wf.copy(edges = edges.filterNot { it.toNodeId == "n_end" })
+        val branchIssues = engine.validate(singleBranchWf)
+        assertTrue(branchIssues.any { it.level == com.valdevra.sdk.workflow.ValidationLevel.WARNING && it.message.contains("fewer than 2 outgoing branches") })
+    }
+
+    @Test
+    fun `agent evaluator enforces outputSchema types and checks provider compatibility`() = runBlocking {
+        val evaluator = ValdevraAgentEvaluator()
+        val typedAgent = ValdevraAgent.builder()
+            .name("TypedReviewer")
+            .provider("anthropic", "claude-3-5-sonnet-latest")
+            .build()
+            .copy(
+                outputSchema = listOf(
+                    com.valdevra.sdk.core.AgentSchemaField("summary", "string", required = true),
+                    com.valdevra.sdk.core.AgentSchemaField("score", "number", required = true),
+                    com.valdevra.sdk.core.AgentSchemaField("approved", "boolean", required = true),
+                    com.valdevra.sdk.core.AgentSchemaField("tags", "array", required = false)
+                )
+            )
+
+        // Provider compatibility check flags Anthropic for native structured output
+        val compatIssues = evaluator.checkProviderCompatibility(typedAgent, requiresStructuredOutput = true)
+        assertTrue(compatIssues.any { it.contains("structured JSON output", ignoreCase = true) })
+
+        val unknownCompat = evaluator.checkProviderCompatibility(typedAgent.copy(providerId = "nonexistent_provider"))
+        assertTrue(unknownCompat.any { it.contains("Unknown provider") })
+
+        val tc = AgentTestCase(
+            name = "Typed schema validation",
+            category = AgentTestCategory.SCHEMA_VALIDATION,
+            inputPrompt = "Return typed review JSON"
+        )
+
+        val passReport = evaluator.evaluate(typedAgent, listOf(tc)) { _, _ ->
+            """{"summary":"Clean Compose code","score":95,"approved":true,"tags":["kotlin","compose"]}""" to 30
+        }
+        assertTrue("Expected typed schema pass: ${passReport.results}", passReport.verifiedPass)
+
+        val failTypeReport = evaluator.evaluate(typedAgent, listOf(tc)) { _, _ ->
+            """{"summary":"Clean","score":"ninety-five","approved":true}""" to 20
+        }
+        assertFalse(failTypeReport.verifiedPass)
+        assertTrue(failTypeReport.results.single().checksFailed.any { it.contains("score") && it.contains("expected type 'number'") })
+
+        val failMissingReport = evaluator.evaluate(typedAgent, listOf(tc)) { _, _ ->
+            """{"summary":"Clean"}""" to 10
+        }
+        assertFalse(failMissingReport.verifiedPass)
+        assertTrue(failMissingReport.results.single().checksFailed.any { it.contains("approved") && it.contains("missing") })
+    }
+
+    @Test
+    fun `memory store relevance retrieval and scope clearing work accurately`() = runBlocking {
+        val store = com.valdevra.sdk.memory.ValdevraMemoryStore()
+        store.remember(
+            scope = com.valdevra.sdk.memory.MemoryScope.ARCHITECTURE,
+            ownerId = "proj_a",
+            key = "Room Database Schema",
+            content = "Uses WAL mode and normalized foreign keys for offline cache.",
+            tags = listOf("room", "sqlite", "offline")
+        )
+        store.remember(
+            scope = com.valdevra.sdk.memory.MemoryScope.PREFERENCE,
+            ownerId = "proj_a",
+            key = "Button Shape",
+            content = "Use 12dp rounded corners for primary actions.",
+            tags = listOf("compose", "ui")
+        )
+        store.remember(
+            scope = com.valdevra.sdk.memory.MemoryScope.SESSION,
+            ownerId = "proj_a",
+            key = "Temp Note",
+            content = "Scratchpad note for current session."
+        )
+
+        val retrieved = store.retrieveRelevantContext(query = "offline room database", projectId = "proj_a")
+        assertTrue(retrieved.startsWith("- [Architecture] Room Database Schema"))
+        assertFalse(retrieved.contains("Button Shape"))
+
+        val cleared = store.clearScope(com.valdevra.sdk.memory.MemoryScope.SESSION, ownerId = "proj_a")
+        assertEquals(1, cleared)
+        assertEquals(2, store.retrieveContextSummary(projectId = "proj_a").lines().size)
+    }
+
+    @Test
+    fun `safe patch engine enforces atomic batch patches and blocks extra secret files`() {
+        val engine = com.valdevra.sdk.patch.ValdevraSafePatchEngine()
+        assertTrue(engine.validatePath("app/secrets.properties") is com.valdevra.sdk.core.ValdevraResult.Failure)
+        assertTrue(engine.validatePath("certs/AuthKey.p8") is com.valdevra.sdk.core.ValdevraResult.Failure)
+
+        val badBatch = engine.applyBatchPatch(
+            listOf(
+                com.valdevra.sdk.patch.PatchRequest("src/A.kt", "val x = 1", "val x = 1", "val x = 2"),
+                com.valdevra.sdk.patch.PatchRequest("src/B.kt", "val y = 1", "MISSING", "val y = 2")
+            )
+        )
+        assertTrue(badBatch is com.valdevra.sdk.core.ValdevraResult.Failure)
+        assertTrue("Failed batch must not record snapshots", engine.snapshots.value.isEmpty())
+
+        val okBatch = engine.applyBatchPatch(
+            listOf(
+                com.valdevra.sdk.patch.PatchRequest("src/A.kt", "val x = 1", "val x = 1", "val x = 2"),
+                com.valdevra.sdk.patch.PatchRequest("src/B.kt", "val y = 1", "val y = 1", "val y = 3")
+            )
+        )
+        assertTrue(okBatch is com.valdevra.sdk.core.ValdevraResult.Success)
+        assertEquals(2, engine.snapshots.value.size)
+        assertEquals(2, (okBatch as com.valdevra.sdk.core.ValdevraResult.Success).value.size)
+    }
+
+    @Test
+    fun `security auditor flags expanded android risks and exports markdown`() {
+        val files = mapOf(
+            "app/src/main/AndroidManifest.xml" to """
+                <manifest allowBackup="true">
+                    <uses-permission android:name="android.permission.MANAGE_EXTERNAL_STORAGE"/>
+                    <application android:allowBackup="true"/>
+                </manifest>
+            """.trimIndent(),
+            "app/src/main/java/Unsafe.kt" to """
+                val mode = Context.MODE_WORLD_READABLE
+                val verifier = ALLOW_ALL_HOSTNAME_VERIFIER
+                webView.settings.javaScriptEnabled = true
+            """.trimIndent()
+        )
+        val report = com.valdevra.sdk.security.ValdevraSecurityAuditor.auditFiles(files)
+        assertFalse(report.passed)
+        assertTrue(report.findings.any { it.id.startsWith("tls_bypass") })
+        assertTrue(report.findings.any { it.id.startsWith("world_accessible_mode") })
+        assertTrue(report.findings.any { it.id.startsWith("play_sensitive_permission") })
+        assertTrue(report.findings.any { it.id.startsWith("webview_js_enabled") })
+        assertTrue(report.findings.any { it.id.startsWith("allow_backup_enabled") })
+        val md = report.formatMarkdown()
+        assertTrue(md.contains("# Valdevra Security Audit Report"))
+        assertTrue(md.contains("ISSUES FOUND"))
+    }
+
+    @Test
+    fun `codegen tiers json repair recovery provider health and host telemetry work`() = runBlocking {
+        val codegen = com.valdevra.sdk.codegen.ValdevraCodegenEngine()
+
+        // Tier classification & execution profiles
+        val offlineProfile = codegen.profileFor(
+            providerId = "litert_offline",
+            modelId = "gemma-3n-E2B-it-int4.litertlm",
+            isOffline = true
+        )
+        assertEquals(com.valdevra.sdk.codegen.GenerationTier.OFFLINE_SMALL, offlineProfile.tier)
+        assertEquals(1, offlineProfile.batchSize)
+        assertEquals(1, offlineProfile.maxParallelBatches)
+        assertTrue(offlineProfile.useFreshOfflineContext)
+
+        val freeCloudProfile = codegen.profileFor(
+            providerId = "openrouter",
+            modelId = "deepseek/deepseek-chat:free"
+        )
+        assertEquals(com.valdevra.sdk.codegen.GenerationTier.FREE_OR_FAST_CLOUD, freeCloudProfile.tier)
+        assertTrue(freeCloudProfile.maxParallelBatches >= 2)
+
+        val groqProfile = codegen.profileFor(
+            providerId = "groq",
+            modelId = "llama-3.3-70b-versatile"
+        )
+        assertEquals(com.valdevra.sdk.codegen.GenerationTier.FREE_OR_FAST_CLOUD, groqProfile.tier)
+
+        val geminiFlashLite = codegen.profileFor(
+            providerId = "firebase_gemini",
+            modelId = "gemini-2.5-flash-lite"
+        )
+        assertEquals(com.valdevra.sdk.codegen.GenerationTier.FREE_OR_FAST_CLOUD, geminiFlashLite.tier)
+
+        val proProfile = codegen.profileFor(
+            providerId = "anthropic",
+            modelId = "claude-sonnet-4-20250514"
+        )
+        assertEquals(com.valdevra.sdk.codegen.GenerationTier.PRO_CLOUD, proProfile.tier)
+        assertEquals(3, proProfile.maxParallelBatches)
+
+        // Deterministic fast pre-spec (<1ms, zero LLM tokens)
+        val preSpec = codegen.prepareFastPlanContext(
+            prompt = "Build an offline habit tracker app with streaks, reminders, and settings",
+            frameworkDisplayName = "Android Compose",
+            tier = com.valdevra.sdk.codegen.GenerationTier.FREE_OR_FAST_CLOUD
+        )
+        assertTrue(preSpec.screens.isNotEmpty())
+        assertTrue(preSpec.models.isNotEmpty())
+        assertTrue(preSpec.compactSpecBlock.contains("Valdevra Fast Pre-Spec"))
+
+        // Compact directives
+        val offlineDirective = codegen.buildCompactFileDirective(
+            listOf("app/src/main/java/Main.kt"),
+            "Kotlin",
+            com.valdevra.sdk.codegen.GenerationTier.OFFLINE_SMALL
+        )
+        assertTrue(offlineDirective.contains("<file path=\"app/src/main/java/Main.kt\">"))
+
+        // JSON repair (fences, trailing commas, truncated braces/brackets)
+        val repairedTrailing = codegen.extractJsonObject(
+            """
+            Here is your plan:
+            ```json
+            {"appName": "TrackFlow", "files": [{"path": "Main.kt",},],}
+            ```
+            """.trimIndent()
+        )
+        assertTrue(repairedTrailing.startsWith("{") && repairedTrailing.endsWith("}"))
+        assertFalse(repairedTrailing.contains(",}"))
+        assertFalse(repairedTrailing.contains(",]"))
+
+        val repairedTruncated = codegen.extractJsonObject("""{"appName":"CutOff","files":[{"path":"A.kt""")
+        assertEquals("""{"appName":"CutOff","files":[{"path":"A.kt"}]}""", repairedTruncated)
+        kotlinx.serialization.json.Json.parseToJsonElement(repairedTruncated)
+
+        // Raw single-file recovery
+        val recoveredFenced = codegen.recoverSingleFileContent(
+            "Sure! Here is the code:\n```kotlin\npackage demo\nfun main() {}\n```"
+        )
+        assertEquals("package demo\nfun main() {}", recoveredFenced)
+
+        val recoveredLeadIn = codegen.recoverSingleFileContent(
+            "Here is your updated file:\n\npackage demo\nclass App"
+        )
+        assertEquals("package demo\nclass App", recoveredLeadIn)
+
+        // Transient error classification
+        assertTrue(codegen.shouldRetryTransientError("HTTP 429 rate limit exceeded"))
+        assertTrue(codegen.shouldRetryTransientError("503 Service temporarily unavailable"))
+        assertTrue(codegen.shouldRetryTransientError("Socket timeout while waiting"))
+        assertFalse(codegen.shouldRetryTransientError("HTTP 401 Invalid API key"))
+        assertFalse(codegen.shouldRetryTransientError(null))
+
+        // Build telemetry summary
+        codegen.recordBuildCompleted(
+            projectName = "HabitFlow",
+            tier = com.valdevra.sdk.codegen.GenerationTier.FREE_OR_FAST_CLOUD,
+            filesGenerated = 8,
+            durationMs = 4200L,
+            parallelBatches = 2,
+            qualityScore = 92,
+            gatePassed = true
+        )
+        val summary = codegen.summarizeTelemetry()
+        assertEquals(1, summary.totalBuilds)
+        assertEquals(8, summary.totalFilesGenerated)
+        assertEquals(92, summary.lastQualityScore)
+        assertEquals(true, summary.lastGatePassed)
+        assertTrue(codegen.summaryMarkdown().contains("Valdevra Fast Codegen Engine"))
+
+        // Provider health tracking & host AI telemetry on Valdevra
+        val tracker = com.valdevra.sdk.routing.ValdevraUsageTracker()
+        tracker.recordProviderHealth("groq", success = false, latencyMs = 120L, errorMessage = "429")
+        assertEquals(
+            com.valdevra.sdk.routing.ProviderHealthStatus.DEGRADED,
+            tracker.providerHealth.value["groq"]?.status
+        )
+        tracker.recordProviderHealth("groq", success = false, latencyMs = 110L, errorMessage = "429")
+        tracker.recordProviderHealth("groq", success = false, latencyMs = 130L, errorMessage = "429")
+        assertEquals(
+            com.valdevra.sdk.routing.ProviderHealthStatus.UNAVAILABLE,
+            tracker.providerHealth.value["groq"]?.status
+        )
+        assertTrue(tracker.unhealthyProviderIds().contains("groq"))
+        tracker.recordProviderHealth("groq", success = true, latencyMs = 240L)
+        assertEquals(
+            com.valdevra.sdk.routing.ProviderHealthStatus.HEALTHY,
+            tracker.providerHealth.value["groq"]?.status
+        )
+
+        val sdk = Valdevra.builder(context).build()
+        sdk.recordHostAiCall(
+            providerId = "firebase_gemini",
+            modelId = "gemini-2.5-flash",
+            promptTokens = 120L,
+            completionTokens = 300L,
+            latencyMs = 540L,
+            success = true,
+            fallbackFromProviderId = "groq",
+            projectId = "proj_demo"
+        )
+        assertEquals(
+            com.valdevra.sdk.routing.ProviderHealthStatus.HEALTHY,
+            sdk.usageTracker.providerHealth.value["firebase_gemini"]?.status
+        )
+        val events = sdk.eventBus.recentEvents.value
+        assertTrue(events.any { it.type == com.valdevra.sdk.hooks.LifecycleEventType.PROVIDER_FAILOVER })
+        assertTrue(events.any { it.type == com.valdevra.sdk.hooks.LifecycleEventType.AI_REQUEST_COMPLETED })
+
+        val diagBundle = sdk.exportDiagnosticsBundleMarkdown(projectId = "proj_demo")
+        assertTrue(diagBundle.contains("Valdevra Fast Codegen Engine"))
+        assertTrue(diagBundle.contains("Provider Health"))
+    }
 }
+

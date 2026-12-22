@@ -16,8 +16,17 @@ app/build
 .cxx
 local.properties
 .env
+.env.*
+!.env.example
+signing.properties
+secrets.properties
 *.jks
 *.keystore
+*.p12
+*.p8
+*.pfx
+*.pem
+*.key
 *.apk
 *.aab
 debug.keystore

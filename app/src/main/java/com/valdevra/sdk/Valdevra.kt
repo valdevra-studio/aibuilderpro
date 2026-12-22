@@ -27,6 +27,7 @@ import com.valdevra.sdk.ci.RemoteBuildAdapter
 import com.valdevra.sdk.ci.RemoteBuildRequest
 import com.valdevra.sdk.ci.RemoteBuildResponse
 import com.valdevra.sdk.ci.UnconfiguredRemoteBuildAdapter
+import com.valdevra.sdk.codegen.ValdevraCodegenEngine
 import com.valdevra.sdk.core.AgentCapability
 import com.valdevra.sdk.discovery.ValdevraModelCatalog
 import com.valdevra.sdk.discovery.ValdevraProviderDescriptor
@@ -45,6 +46,7 @@ import com.valdevra.sdk.core.AgentEvaluationReport
 import com.valdevra.sdk.core.AgentMemoryMode
 import com.valdevra.sdk.core.AgentPermission
 import com.valdevra.sdk.core.AgentTestCase
+import com.valdevra.sdk.core.AgentTestCategory
 import com.valdevra.sdk.core.ValdevraResult
 import com.valdevra.sdk.core.ValdevraSdkInfo
 import com.valdevra.sdk.core.ValdevraSecurityPolicy
@@ -71,6 +73,7 @@ import com.valdevra.sdk.plugins.ValdevraToolRegistry
 import com.valdevra.sdk.routing.ModelRoutingDecision
 import com.valdevra.sdk.routing.ModelRoutingRequest
 import com.valdevra.sdk.routing.ValdevraModelRouter
+import com.valdevra.sdk.routing.ValdevraUsageTracker
 import com.valdevra.sdk.security.SecurityAuditReport
 import com.valdevra.sdk.security.ValdevraSecurityAuditor
 import com.valdevra.sdk.templates.BuildEnvironmentCapabilities
@@ -126,6 +129,8 @@ class Valdevra private constructor(
     private val indexer: ProjectIndexer?,
     private val hardwareMonitor: HardwareMonitor?
 ) {
+    val usageTracker: ValdevraUsageTracker = ValdevraUsageTracker()
+    val codegen: ValdevraCodegenEngine = ValdevraCodegenEngine(securityPolicy)
     private val hydrateMutex = Mutex()
     @Volatile
     private var hydrated = false
@@ -207,8 +212,17 @@ class Valdevra private constructor(
             appendLine("- **Version:** `${ValdevraSdkInfo.SDK_VERSION}`")
             appendLine("- **BOM Artifact:** `${ValdevraSdkInfo.BOM_ARTIFACT}`")
             appendLine("- **Registry:** ${agentRegistry.agents.value.size} agents · ${workflowEngine.workflows.value.size} workflows (${WorkflowNodeType.entries.size} node types) · ${pluginRegistry.plugins.value.size} plugins · ${toolRegistry.tools.value.size} tools · ${listTemplates().size} templates")
+            val usageSummary = usageTracker.summarize(projectId = projectId)
             appendLine("- **Runtime:** ${sessionManager.sessions.value.size} session(s) · ${artifactRegistry.artifacts.value.size} artifact(s) · ${safePatchEngine.snapshots.value.size} safe patch(es) · ${eventBus.recentEvents.value.size} hook event(s)")
+            appendLine("- **SDK Usage Tracker:** ${usageSummary.requestCount} req (${usageSummary.verifiedRequestCount} verified / ${usageSummary.estimatedRequestCount} est.) · ${usageSummary.promptTokens} in / ${usageSummary.completionTokens} out / ${usageSummary.cachedTokens} cached · est. $${"%.4f".format(usageSummary.estimatedTotalCostUsd)}")
+            val healthEntries = usageTracker.providerHealth.value.values
+            if (healthEntries.isNotEmpty()) {
+                val healthStr = healthEntries.joinToString(" · ") { "${it.providerId}:${it.status.label}(${it.lastLatencyMs}ms)" }
+                appendLine("- **Provider Health:** $healthStr")
+            }
             appendLine("- **Build Environment:** ${env.deviceModel} (API ${env.androidApiLevel}) · ${env.recommendedBuildMode} · Remote CI: ${remoteBuildAdapter.origin.displayName} (configured=${remoteBuildAdapter.isConfigured})")
+            appendLine()
+            appendLine(codegen.summaryMarkdown())
             appendLine()
             appendLine(qualitySection)
             appendLine()
@@ -219,6 +233,68 @@ class Valdevra private constructor(
             appendLine(observability.exportMarkdownReport().trim())
         }.trim()
         return securityPolicy.redactSecrets(raw)
+    }
+
+    /**
+     * Records host app AI engine usage, provider health, and lifecycle events into the SDK
+     * so Settings, Ecosystem Console, and diagnostics bundles stay live across the entire app.
+     */
+    fun recordHostAiCall(
+        providerId: String,
+        modelId: String,
+        promptTokens: Long,
+        completionTokens: Long,
+        latencyMs: Long,
+        success: Boolean,
+        fallbackFromProviderId: String? = null,
+        errorMessage: String? = null,
+        projectId: String? = null
+    ) {
+        val safeErr = errorMessage?.let { securityPolicy.redactSecrets(it.take(180)) }
+        usageTracker.recordProviderHealth(
+            providerId = providerId,
+            success = success,
+            latencyMs = latencyMs,
+            errorMessage = safeErr
+        )
+        if (success) {
+            usageTracker.record(
+                providerId = providerId,
+                modelId = modelId,
+                promptTokens = promptTokens,
+                completionTokens = completionTokens,
+                projectId = projectId,
+                isVerifiedProviderUsage = false
+            )
+        }
+        if (fallbackFromProviderId != null && fallbackFromProviderId != providerId) {
+            eventBus.emit(
+                type = LifecycleEventType.PROVIDER_FAILOVER,
+                subject = "$fallbackFromProviderId → $providerId",
+                detail = "Switched to $modelId (${latencyMs}ms)",
+                projectId = projectId,
+                success = success
+            )
+        }
+        observability.record(
+            kind = TraceEventKind.MODEL_CALL,
+            title = "Host AI: $providerId ($modelId)",
+            detail = if (success) {
+                "${promptTokens + completionTokens} tok · ${latencyMs}ms"
+            } else {
+                "FAILED (${latencyMs}ms): ${safeErr ?: "error"}"
+            },
+            latencyMs = latencyMs,
+            tokensEstimated = (promptTokens + completionTokens).coerceAtMost(Int.MAX_VALUE.toLong()).toInt(),
+            success = success
+        )
+        eventBus.emit(
+            type = LifecycleEventType.AI_REQUEST_COMPLETED,
+            subject = "$providerId/$modelId",
+            detail = if (success) "${promptTokens + completionTokens} tok · ${latencyMs}ms" else (safeErr ?: "failed"),
+            projectId = projectId,
+            success = success
+        )
     }
 
     suspend fun triggerRemoteBuild(request: RemoteBuildRequest): ValdevraResult<RemoteBuildResponse> {
@@ -451,7 +527,12 @@ class Valdevra private constructor(
         val memoryBlock = if (agent.memoryMode != AgentMemoryMode.DISABLED &&
             securityPolicy.isPermissionAllowed(agent, AgentPermission.MEMORY_READ)
         ) {
-            memoryStore.retrieveContextSummary(projectId = projectId, agentId = agent.id, maxChars = 1_800)
+            memoryStore.retrieveRelevantContext(
+                query = prompt,
+                projectId = projectId,
+                agentId = agent.id,
+                maxChars = 1_800
+            )
         } else ""
 
         val systemPrompt = buildString {
@@ -488,7 +569,8 @@ class Valdevra private constructor(
                 provider = providerType,
                 request = req,
                 profile = profile,
-                autoFallback = true
+                autoFallback = true,
+                respectRequestParams = true
             ).collect { evt ->
                 when (evt) {
                     is AiStreamEvent.Delta -> sb.append(evt.text)
@@ -499,7 +581,18 @@ class Valdevra private constructor(
             val dt = System.currentTimeMillis() - t0
             val pTok = completed?.promptTokens ?: 0
             val cTok = completed?.completionTokens ?: 0
+            val resolvedProviderId = completed?.providerUsed?.id ?: decision.providerId
             val resolvedModel = completed?.modelUsed ?: decision.modelId
+            usageTracker.record(
+                providerId = resolvedProviderId,
+                modelId = resolvedModel,
+                promptTokens = pTok.toLong(),
+                completionTokens = cTok.toLong(),
+                projectId = projectId,
+                agentId = agent.id,
+                taskId = activeSessionId,
+                isVerifiedProviderUsage = false
+            )
             sessionManager.appendMessage(
                 activeSessionId,
                 role = "assistant",
@@ -529,7 +622,7 @@ class Valdevra private constructor(
             ValdevraResult.Success(
                 AgentRunOutcome(
                     output = finalOutput,
-                    providerId = completed?.providerUsed?.id ?: decision.providerId,
+                    providerId = resolvedProviderId,
                     modelId = resolvedModel,
                     promptTokens = pTok,
                     completionTokens = cTok,
@@ -569,6 +662,18 @@ class Valdevra private constructor(
         projectId: String? = null
     ): AgentEvaluationReport {
         ensureHydrated()
+        val requiresStructured = testCases.any {
+            it.expectedJsonKeys.isNotEmpty() || it.category == AgentTestCategory.SCHEMA_VALIDATION
+        }
+        val compatWarnings = agentEvaluator.checkProviderCompatibility(agent, requiresStructuredOutput = requiresStructured)
+        compatWarnings.forEach { warn ->
+            observability.record(
+                kind = TraceEventKind.EVALUATION,
+                title = "Provider compatibility note: ${agent.name}",
+                detail = warn,
+                success = true
+            )
+        }
         val report = agentEvaluator.evaluate(agent, testCases) { def, prompt ->
             when (val res = executeAgent(def, prompt, projectId = projectId)) {
                 is ValdevraResult.Success -> res.value.output to (res.value.promptTokens + res.value.completionTokens)
@@ -725,7 +830,11 @@ class Valdevra private constructor(
                 }
             }
             WorkflowNodeType.MEMORY_READ -> {
-                val ctx = memoryStore.retrieveContextSummary(projectId = projectId, maxChars = 1_200)
+                val ctx = memoryStore.retrieveRelevantContext(
+                    query = node.memoryKey,
+                    projectId = projectId,
+                    maxChars = 1_200
+                )
                 ValdevraResult.Success(ctx.ifBlank { "No saved memory for key '${node.memoryKey}'." })
             }
             WorkflowNodeType.MEMORY_WRITE -> {
@@ -797,8 +906,11 @@ class Valdevra private constructor(
                 if (node.targetPath.isBlank()) {
                     return ValdevraResult.Failure("MISSING_PATH", "Target path is empty.")
                 }
-                val content = ws.readFile(pid, node.targetPath, maxChars = 600)
-                ValdevraResult.Success("Read ${node.targetPath} (${content.length} chars)")
+                val validPath = safePatchEngine.validatePath(node.targetPath)
+                if (validPath is ValdevraResult.Failure) return validPath
+                val safePath = (validPath as ValdevraResult.Success).value
+                val content = ws.readFile(pid, safePath, maxChars = 600)
+                ValdevraResult.Success("Read $safePath (${content.length} chars)")
             }
             WorkflowNodeType.ROUTER, WorkflowNodeType.SEQUENTIAL, WorkflowNodeType.PARALLEL,
             WorkflowNodeType.FUNCTION, WorkflowNodeType.CUSTOM_EXTENSION -> {

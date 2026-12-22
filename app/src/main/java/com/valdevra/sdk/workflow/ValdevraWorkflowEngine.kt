@@ -259,10 +259,32 @@ class ValdevraWorkflowEngine(
             issues.add(WorkflowValidationIssue(null, ValidationLevel.ERROR, "Workflow requires at least one End node."))
         }
 
-        // Edge integrity
+        // Edge integrity & duplicate detection
+        val seenEdges = mutableSetOf<Triple<String, String, String>>()
+        val outgoingByNode = mutableMapOf<String, MutableList<WorkflowEdge>>()
+        val incomingByNode = mutableMapOf<String, MutableList<WorkflowEdge>>()
         workflow.edges.forEach { edge ->
             if (edge.fromNodeId !in nodeIds || edge.toNodeId !in nodeIds) {
                 issues.add(WorkflowValidationIssue(edge.fromNodeId, ValidationLevel.ERROR, "Edge references missing node (${edge.fromNodeId} -> ${edge.toNodeId})."))
+            } else {
+                val key = Triple(edge.fromNodeId, edge.toNodeId, edge.conditionLabel.trim().lowercase())
+                if (!seenEdges.add(key)) {
+                    issues.add(WorkflowValidationIssue(edge.fromNodeId, ValidationLevel.WARNING, "Duplicate edge (${edge.fromNodeId} -> ${edge.toNodeId})."))
+                }
+                outgoingByNode.getOrPut(edge.fromNodeId) { mutableListOf() }.add(edge)
+                incomingByNode.getOrPut(edge.toNodeId) { mutableListOf() }.add(edge)
+            }
+        }
+
+        // Start incoming edges & dead-end non-End nodes
+        startNodes.forEach { start ->
+            if (incomingByNode[start.id].orEmpty().isNotEmpty()) {
+                issues.add(WorkflowValidationIssue(start.id, ValidationLevel.WARNING, "Start node '${start.label}' has incoming edges; execution begins at Start."))
+            }
+        }
+        workflow.nodes.filter { it.type != WorkflowNodeType.END }.forEach { node ->
+            if (outgoingByNode[node.id].orEmpty().isEmpty()) {
+                issues.add(WorkflowValidationIssue(node.id, ValidationLevel.WARNING, "Node '${node.label}' is a dead end with no outgoing edges."))
             }
         }
 
@@ -309,11 +331,21 @@ class ValdevraWorkflowEngine(
                 WorkflowNodeType.LOOP -> {
                     if (node.maxIterations <= 0) {
                         issues.add(WorkflowValidationIssue(node.id, ValidationLevel.ERROR, "Loop node '${node.label}' must define maxIterations > 0 to avoid infinite loops."))
+                    } else if (node.maxIterations > 100) {
+                        issues.add(WorkflowValidationIssue(node.id, ValidationLevel.WARNING, "Loop node '${node.label}' has high maxIterations (${node.maxIterations}); consider capping at <= 100."))
                     }
                 }
                 WorkflowNodeType.CONDITION -> {
                     if (node.conditionExpression.isBlank()) {
                         issues.add(WorkflowValidationIssue(node.id, ValidationLevel.ERROR, "Condition node '${node.label}' requires a condition expression."))
+                    }
+                    if (outgoingByNode[node.id].orEmpty().size < 2) {
+                        issues.add(WorkflowValidationIssue(node.id, ValidationLevel.WARNING, "Condition node '${node.label}' has fewer than 2 outgoing branches."))
+                    }
+                }
+                WorkflowNodeType.ROUTER -> {
+                    if (outgoingByNode[node.id].orEmpty().size < 2) {
+                        issues.add(WorkflowValidationIssue(node.id, ValidationLevel.WARNING, "Router node '${node.label}' has fewer than 2 outgoing branches."))
                     }
                 }
                 WorkflowNodeType.MEMORY_READ, WorkflowNodeType.MEMORY_WRITE -> {
@@ -322,8 +354,11 @@ class ValdevraWorkflowEngine(
                     }
                 }
                 WorkflowNodeType.FILE_OPERATION -> {
-                    if (node.targetPath.isBlank()) {
+                    val rawPath = node.targetPath.trim()
+                    if (rawPath.isBlank()) {
                         issues.add(WorkflowValidationIssue(node.id, ValidationLevel.ERROR, "File node '${node.label}' requires a target path."))
+                    } else if (rawPath.startsWith("/") || rawPath.contains("\\") || rawPath.split('/').any { it == ".." }) {
+                        issues.add(WorkflowValidationIssue(node.id, ValidationLevel.ERROR, "File node '${node.label}' uses unsafe path '$rawPath'; use a relative workspace path without '..'."))
                     }
                 }
                 else -> Unit

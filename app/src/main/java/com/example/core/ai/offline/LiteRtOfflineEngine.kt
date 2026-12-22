@@ -321,19 +321,53 @@ class LiteRtOfflineEngine(
     }
 
     fun streamGenerate(request: AiRequest, profile: ResourceProfile): Flow<AiStreamEvent> = flow {
-        val conv = conversation ?: throw IllegalStateException(
+        val loadedEngine = engine ?: throw IllegalStateException(
             "No LiteRT-LM model loaded. Open Settings → Offline AI to load or import a .litertlm model."
         )
+        val useFresh = request.freshContext || request.jsonMode
+        val effectiveSys = request.systemInstruction.ifBlank {
+            "You are AIBuilder Pro, an expert offline software architect and code assistant."
+        }.take((profile.maxContextChars / 3).coerceAtLeast(400))
+
+        val conv = if (useFresh) {
+            runCatching { conversation?.close() }
+            val safeTemp = request.temperature.coerceIn(0.0, 1.0)
+            val safeTopP = request.topP.coerceIn(0.1, 1.0)
+            val fresh = loadedEngine.createConversation(
+                ConversationConfig(
+                    systemInstruction = Contents.of(effectiveSys),
+                    samplerConfig = SamplerConfig(
+                        topK = if (request.jsonMode) 12 else 24,
+                        topP = safeTopP,
+                        temperature = safeTemp
+                    )
+                )
+            )
+            conversation = fresh
+            fresh
+        } else {
+            conversation ?: loadedEngine.createConversation(
+                ConversationConfig(
+                    systemInstruction = Contents.of(effectiveSys),
+                    samplerConfig = SamplerConfig(topK = 24, topP = 0.95, temperature = 0.6)
+                )
+            ).also { conversation = it }
+        }
+
         autoUnloadJob?.cancel()
         _state.update { it.copy(isGenerating = true, error = null) }
 
-        val boundedPrompt = buildString {
-            if (request.systemInstruction.isNotBlank()) {
-                append("[System Context]\n")
-                append(request.systemInstruction.take(profile.maxContextChars / 3))
-                append("\n\n")
+        val boundedPrompt = if (useFresh) {
+            request.prompt.take(profile.maxContextChars)
+        } else {
+            buildString {
+                if (request.systemInstruction.isNotBlank()) {
+                    append("[System Context]\n")
+                    append(effectiveSys)
+                    append("\n\n")
+                }
+                append(request.prompt.take(profile.maxContextChars))
             }
-            append(request.prompt.take(profile.maxContextChars))
         }
 
         val buffer = StringBuilder()

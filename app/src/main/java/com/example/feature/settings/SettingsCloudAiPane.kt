@@ -4,7 +4,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
-import android.net.Uri
+import androidx.core.net.toUri
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
@@ -271,6 +271,22 @@ fun SettingsCloudAiPane(
                 },
                 onSelectMaxPasses = { passes ->
                     scope.launch { settingsPrefs.setLoopMaxIterations(passes) }
+                }
+            )
+        }
+
+        // 0c. Dynamic Framework Templates (non-limiting accelerator)
+        item {
+            DynamicFrameworkTemplatesSettingCard(
+                enabled = settings.dynamicFrameworkTemplatesEnabled,
+                onToggle = { enabled ->
+                    scope.launch {
+                        settingsPrefs.setDynamicFrameworkTemplatesEnabled(enabled)
+                        snackbarHostState.showSnackbar(
+                            if (enabled) "Dynamic framework templates enabled (non-limiting)"
+                            else "Dynamic framework templates disabled"
+                        )
+                    }
                 }
             )
         }
@@ -1050,7 +1066,8 @@ fun SettingsCloudAiPane(
                     }
                     Button(onClick = {
                         runCatching {
-                            context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(spec.consoleUrl)))
+                            require(spec.consoleUrl.startsWith("https://")) { "Only HTTPS links are allowed" }
+                            context.startActivity(Intent(Intent.ACTION_VIEW, spec.consoleUrl.toUri()))
                         }.onFailure {
                             scope.launch { snackbarHostState.showSnackbar("Open ${spec.consoleUrl} in a browser") }
                         }
@@ -1167,6 +1184,81 @@ fun LoopGenerationSettingCard(
                         color = EmeraldSuccess
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+fun DynamicFrameworkTemplatesSettingCard(
+    enabled: Boolean,
+    onToggle: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Surface(
+        shape = MaterialTheme.shapes.medium,
+        color = if (enabled) ElectricCyan.copy(alpha = 0.08f) else MaterialTheme.colorScheme.surfaceContainer,
+        border = BorderStroke(
+            width = if (enabled) 1.5.dp else 1.dp,
+            color = if (enabled) ElectricCyan else MaterialTheme.colorScheme.outlineVariant
+        ),
+        modifier = modifier.testTag("dynamic_framework_templates_card")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Icon(
+                    imageVector = Icons.Rounded.AutoAwesome,
+                    contentDescription = "Dynamic framework templates",
+                    tint = if (enabled) ElectricCyan else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp)
+                )
+                Spacer(Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        Text(
+                            "Dynamic Framework Templates",
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Surface(
+                            shape = MaterialTheme.shapes.extraSmall,
+                            color = if (enabled) EmeraldSuccess.copy(alpha = 0.16f) else MaterialTheme.colorScheme.surfaceContainerHigh
+                        ) {
+                            Text(
+                                text = "ADAPTIVE",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (enabled) EmeraldSuccess else MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                            )
+                        }
+                    }
+                    Text(
+                        "When the AI detects a framework, inject a tailored starter blueprint for faster, higher-quality generation without limiting architecture, files, or creativity.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Spacer(Modifier.width(6.dp))
+                Switch(
+                    checked = enabled,
+                    onCheckedChange = onToggle,
+                    modifier = Modifier.testTag("dynamic_framework_templates_switch")
+                )
+            }
+            AnimatedVisibility(visible = enabled) {
+                Text(
+                    "Non-limiting mode active: AI can freely add, rename, skip, or reorganize any files and features beyond the detected framework hint.",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = EmeraldSuccess
+                )
             }
         }
     }

@@ -23,8 +23,30 @@ data class RequirementAnalysis(
     val integrations: List<String>,
     val securityRequirements: List<String>,
     val testingStrategy: List<String>,
-    val clarifyingQuestions: List<String>
-)
+    val clarifyingQuestions: List<String>,
+    val userRoles: List<String> = listOf("Standard User"),
+    val backgroundWork: List<String> = emptyList(),
+    val offlineCapable: Boolean = false
+) {
+    fun formatMarkdown(): String = buildString {
+        appendLine("## Architecture Plan")
+        appendLine("- **Purpose:** $appPurpose")
+        appendLine("- **Tier:** ${architectureTier.label}")
+        appendLine("- **Offline-capable:** ${if (offlineCapable) "Yes" else "Optional"}")
+        appendLine("- **User roles:** ${userRoles.joinToString(", ")}")
+        appendLine("- **Screens (${screens.size}):** ${screens.joinToString(", ")}")
+        appendLine("- **Models (${dataModels.size}):** ${dataModels.joinToString(", ")}")
+        appendLine("- **Permissions:** ${permissions.joinToString(", ")}")
+        appendLine("- **Integrations:** ${integrations.joinToString(", ")}")
+        if (backgroundWork.isNotEmpty()) {
+            appendLine("- **Background work:** ${backgroundWork.joinToString(", ")}")
+        }
+        if (clarifyingQuestions.isNotEmpty()) {
+            appendLine("- **Clarifying questions:**")
+            clarifyingQuestions.forEach { appendLine("  - $it") }
+        }
+    }.trim()
+}
 
 object ValdevraRequirementAnalyzer {
 
@@ -33,6 +55,7 @@ object ValdevraRequirementAnalyzer {
         val lower = clean.lowercase()
 
         val hasAuth = listOf("login", "auth", "account", "sign in", "sign-in", "profile", "user").any { it in lower }
+        val hasAdmin = listOf("admin", "moderator", "manager", "role", "teacher", "doctor", "staff").any { it in lower }
         val hasDb = listOf("save", "offline", "room", "note", "todo", "task", "habit", "expense", "budget", "journal", "database", "persist", "history").any { it in lower }
         val hasApi = listOf("api", "rest", "sync", "cloud", "server", "retrofit", "fetch", "weather", "news", "backend").any { it in lower }
         val hasCamera = listOf("camera", "photo", "scan", "qr", "barcode", "picture", "image").any { it in lower }
@@ -40,6 +63,7 @@ object ValdevraRequirementAnalyzer {
         val hasNotif = listOf("notify", "notification", "reminder", "alarm", "alert", "schedule").any { it in lower }
         val hasWorker = listOf("background", "periodic", "sync", "worker", "workmanager", "reminder").any { it in lower }
         val hasCharts = listOf("chart", "graph", "analytics", "dashboard", "stats", "report", "spending").any { it in lower }
+        val isOfflineExplicit = "offline" in lower || "local" in lower || "on-device" in lower
 
         val complexitySignals = listOf(hasAuth, hasDb, hasApi, hasCamera, hasLocation, hasNotif, hasWorker, hasCharts).count { it }
         val tier = when {
@@ -64,6 +88,18 @@ object ValdevraRequirementAnalyzer {
             if (hasDb) add("PrimaryRecordEntity + DAO")
             if (hasApi) add("RemoteDto + Repository Mapper")
             if (hasCharts) add("MetricPoint")
+        }
+
+        val userRoles = buildList {
+            add(if (hasAuth) "Authenticated User" else "Standard User")
+            if (hasAdmin) add("Admin / Manager")
+            if (isOfflineExplicit) add("Offline User")
+        }
+
+        val backgroundWork = buildList {
+            if (hasWorker && hasApi) add("Periodic WorkManager sync worker")
+            if (hasNotif) add("Scheduled reminder / notification worker")
+            if (hasDb && !hasWorker) add("Room backup / maintenance job (optional)")
         }
 
         val permissions = buildList {
@@ -124,7 +160,10 @@ object ValdevraRequirementAnalyzer {
             integrations = integrations,
             securityRequirements = security,
             testingStrategy = testing,
-            clarifyingQuestions = questions
+            clarifyingQuestions = questions,
+            userRoles = userRoles,
+            backgroundWork = backgroundWork,
+            offlineCapable = isOfflineExplicit || (hasDb && !hasApi)
         )
     }
 }
