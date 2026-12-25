@@ -33,8 +33,12 @@ import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.IndigoSpark
 import com.example.ui.theme.RoseError
+import com.valdevra.sdk.codegen.CodegenBuildTelemetry
+import com.valdevra.sdk.codegen.CodegenTelemetrySummary
 import com.valdevra.sdk.hooks.ValdevraLifecycleEvent
 import com.valdevra.sdk.patch.PatchSnapshot
+import com.valdevra.sdk.routing.ProviderHealthRecord
+import com.valdevra.sdk.routing.ProviderHealthStatus
 import com.valdevra.sdk.session.ValdevraSessionRecord
 import com.valdevra.sdk.session.ValdevraSessionStatus
 
@@ -241,6 +245,132 @@ internal fun LifecycleEventsCard(
                                     evt.detail,
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun FastCodegenTelemetryCard(
+    summary: CodegenTelemetrySummary,
+    recentBuilds: List<CodegenBuildTelemetry>
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("Fast Codegen Engine (${summary.totalBuilds} build(s))", style = MaterialTheme.typography.titleSmall, color = ElectricCyan)
+            Text(
+                "Files: ${summary.totalFilesGenerated} · Avg: ${summary.averageBuildMs}ms · Last Tier: ${summary.lastTier}",
+                style = MaterialTheme.typography.bodySmall
+            )
+            Text(
+                "Zero-token wins: ${summary.totalAutoRepairs} auto-repair(s) · ${summary.totalSkeletonFiles} skeleton file(s)",
+                style = MaterialTheme.typography.labelSmall,
+                color = EmeraldSuccess
+            )
+            if (recentBuilds.isEmpty()) {
+                Text(
+                    "No autonomous builds recorded in this session yet.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                recentBuilds.take(5).forEach { b ->
+                    val statusColor = if (b.gatePassed) EmeraldSuccess else AmberWarning
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, statusColor.copy(alpha = 0.45f))
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(b.projectName, style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
+                                Text("${b.qualityScore}/100", style = MaterialTheme.typography.labelSmall, color = statusColor)
+                            }
+                            Text(
+                                "${b.tier.label} · ${b.filesGenerated} files · ${b.durationMs}ms · ${b.parallelBatches} parallel",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+internal fun ProviderHealthCard(
+    healthRecords: List<ProviderHealthRecord>,
+    onResetHealth: () -> Unit
+) {
+    Card(
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+    ) {
+        Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Text("Provider Health (${healthRecords.size})", style = MaterialTheme.typography.titleSmall, color = IndigoSpark)
+                if (healthRecords.isNotEmpty()) {
+                    TextButton(onClick = onResetHealth, modifier = Modifier.testTag("eco_reset_health_button")) {
+                        Text("Reset")
+                    }
+                }
+            }
+            if (healthRecords.isEmpty()) {
+                Text(
+                    "No provider calls recorded yet. Health and latency appear here live as AI calls run.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            } else {
+                healthRecords.forEach { h ->
+                    val statusColor = when (h.status) {
+                        ProviderHealthStatus.HEALTHY -> EmeraldSuccess
+                        ProviderHealthStatus.DEGRADED -> AmberWarning
+                        ProviderHealthStatus.UNAVAILABLE -> RoseError
+                    }
+                    Surface(
+                        shape = MaterialTheme.shapes.small,
+                        color = MaterialTheme.colorScheme.surfaceContainerLow,
+                        border = BorderStroke(1.dp, statusColor.copy(alpha = 0.45f))
+                    ) {
+                        Column(
+                            modifier = Modifier.fillMaxWidth().padding(10.dp),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(h.providerId, style = MaterialTheme.typography.labelMedium)
+                                Text("${h.status.label} · ${h.lastLatencyMs}ms", style = MaterialTheme.typography.labelSmall, color = statusColor)
+                            }
+                            if (h.consecutiveFailures > 0 || !h.lastError.isNullOrBlank()) {
+                                Text(
+                                    "Failures: ${h.consecutiveFailures}" + (h.lastError?.let { " · $it" }.orEmpty()),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = RoseError,
                                     maxLines = 2,
                                     overflow = TextOverflow.Ellipsis
                                 )

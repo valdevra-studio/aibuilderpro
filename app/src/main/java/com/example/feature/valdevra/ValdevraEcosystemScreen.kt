@@ -108,6 +108,8 @@ fun ValdevraEcosystemScreen(
     val sessions by valdevra.sessionManager.sessions.collectAsStateWithLifecycle()
     val usageEntries by valdevra.usageTracker.entries.collectAsStateWithLifecycle()
     val budgetLimitUsd by valdevra.usageTracker.budgetLimitUsd.collectAsStateWithLifecycle()
+    val recentBuilds by valdevra.codegen.recentBuilds.collectAsStateWithLifecycle()
+    val providerHealthMap by valdevra.usageTracker.providerHealth.collectAsStateWithLifecycle()
     val usageMetrics by usageMetricsFlow.collectAsStateWithLifecycle(initialValue = emptyList())
     val remoteBuildUrl by remoteBuildUrlFlow.collectAsStateWithLifecycle(initialValue = "")
     val liveRemoteBuildStatus = remember(remoteBuildUrl, valdevra.remoteBuildAdapter) {
@@ -133,7 +135,7 @@ fun ValdevraEcosystemScreen(
                     Column {
                         Text(ValdevraSdkInfo.SDK_NAME, style = MaterialTheme.typography.titleMedium)
                         Text(
-                            "v${ValdevraSdkInfo.SDK_VERSION} · Plugins, Memory, Telemetry & Templates",
+                            "v${ValdevraSdkInfo.SDK_VERSION} · Plugins, Memory, Metrics, Templates, Security & Zero-Tokens",
                             style = MaterialTheme.typography.labelSmall,
                             color = ElectricCyan
                         )
@@ -154,6 +156,7 @@ fun ValdevraEcosystemScreen(
                 Tab(selected = selectedTab == 2, onClick = { selectedTab = 2 }, text = { Text("Metrics") }, modifier = Modifier.testTag("eco_tab_metrics"))
                 Tab(selected = selectedTab == 3, onClick = { selectedTab = 3 }, text = { Text("Templates") }, modifier = Modifier.testTag("eco_tab_templates"))
                 Tab(selected = selectedTab == 4, onClick = { selectedTab = 4 }, text = { Text("Security") }, modifier = Modifier.testTag("eco_tab_security"))
+                Tab(selected = selectedTab == 5, onClick = { selectedTab = 5 }, text = { Text("Zero-Tokens") }, modifier = Modifier.testTag("eco_tab_zero_tokens"))
             }
 
             when (selectedTab) {
@@ -243,7 +246,14 @@ fun ValdevraEcosystemScreen(
                         clipboard.setText(AnnotatedString(valdevra.observability.exportMarkdownReport()))
                         scope.launch { snackbarHostState.showSnackbar("Diagnostics Markdown copied to clipboard") }
                     },
-                    onClearTraces = { valdevra.observability.clear() }
+                    onClearTraces = { valdevra.observability.clear() },
+                    codegenSummary = remember(recentBuilds) { valdevra.codegen.summarizeTelemetry() },
+                    recentBuilds = recentBuilds,
+                    providerHealth = remember(providerHealthMap) { providerHealthMap.values.sortedBy { it.providerId } },
+                    onResetHealth = {
+                        valdevra.usageTracker.clear()
+                        scope.launch { snackbarHostState.showSnackbar("Provider health and session usage reset") }
+                    }
                 )
                 3 -> TemplatesAndSdkTab(
                     templates = templates,
@@ -266,6 +276,12 @@ fun ValdevraEcosystemScreen(
                 4 -> ValdevraSecurityTab(
                     valdevra = valdevra,
                     activeProjectId = activeProjectId,
+                    onMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
+                )
+                5 -> ValdevraZeroTokenTab(
+                    valdevra = valdevra,
+                    activeProjectId = activeProjectId,
+                    onOpenProject = onOpenScaffoldedProject,
                     onMessage = { msg -> scope.launch { snackbarHostState.showSnackbar(msg) } }
                 )
             }
@@ -508,7 +524,11 @@ private fun ObservabilityTab(
     onClearEvents: () -> Unit,
     onExportManifest: () -> Unit,
     onExportReport: () -> Unit,
-    onClearTraces: () -> Unit
+    onClearTraces: () -> Unit,
+    codegenSummary: com.valdevra.sdk.codegen.CodegenTelemetrySummary,
+    recentBuilds: List<com.valdevra.sdk.codegen.CodegenBuildTelemetry>,
+    providerHealth: List<com.valdevra.sdk.routing.ProviderHealthRecord>,
+    onResetHealth: () -> Unit
 ) {
     val totalPrompt = usageMetrics.sumOf { it.promptTokens.toLong() }
     val totalCompletion = usageMetrics.sumOf { it.completionTokens.toLong() }
@@ -624,6 +644,12 @@ private fun ObservabilityTab(
                     }
                 }
             }
+        }
+        item {
+            FastCodegenTelemetryCard(summary = codegenSummary, recentBuilds = recentBuilds)
+        }
+        item {
+            ProviderHealthCard(healthRecords = providerHealth, onResetHealth = onResetHealth)
         }
         item {
             SessionsRuntimeCard(sessions = sessions, onClearSessions = onClearSessions)

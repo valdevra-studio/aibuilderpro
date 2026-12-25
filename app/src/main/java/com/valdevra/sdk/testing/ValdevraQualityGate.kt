@@ -149,6 +149,32 @@ object ValdevraQualityGate {
             )
         )
 
+        // 7. Android 12+ manifest android:exported check for components declaring <intent-filter>
+        val componentBlockRegex = Regex("""<(activity|service|receiver)\b([\s\S]*?)>([\s\S]*?)</\1>""", RegexOption.IGNORE_CASE)
+        val manifestExportViolations = files.entries
+            .filter { (p, _) -> p.substringAfterLast('/').equals("AndroidManifest.xml", ignoreCase = true) }
+            .flatMap { (p, content) ->
+                componentBlockRegex.findAll(content).mapNotNull { m ->
+                    val attrs = m.groupValues[2]
+                    val body = m.groupValues[3]
+                    if (body.contains("<intent-filter", ignoreCase = true) &&
+                        !attrs.contains("android:exported", ignoreCase = true)
+                    ) {
+                        "$p (<${m.groupValues[1]}>)"
+                    } else null
+                }.toList()
+            }
+        checks.add(
+            QualityCheckItem(
+                id = "manifest_exported_hygiene",
+                title = "Manifest android:exported compliance",
+                passed = manifestExportViolations.isEmpty(),
+                evidence = if (manifestExportViolations.isEmpty()) "All manifest intent-filter components declare android:exported."
+                else "Missing android:exported in: ${manifestExportViolations.take(4).joinToString()}",
+                required = true
+            )
+        )
+
         val passedCount = checks.count { it.passed }
         val gatePassed = checks.filter { it.required }.all { it.passed }
         return QualityGateReport(

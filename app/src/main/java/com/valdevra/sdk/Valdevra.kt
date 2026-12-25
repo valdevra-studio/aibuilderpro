@@ -101,6 +101,15 @@ data class AgentRunOutcome(
     val routeDecision: ModelRoutingDecision
 )
 
+data class WorkspaceAutoRepairResult(
+    val projectId: String,
+    val scannedFiles: Int,
+    val repairedFiles: Map<String, List<String>>
+) {
+    val modifiedFileCount: Int get() = repairedFiles.size
+    val totalFixesApplied: Int get() = repairedFiles.values.sumOf { it.size }
+}
+
 /**
  * Flagship public entry point for the Valdevra Android Studio SDK.
  * Designed for both AIBuilder Pro and third-party Android Kotlin hosts.
@@ -312,8 +321,11 @@ class Valdevra private constructor(
      */
     suspend fun completeAndroidProjectSkeleton(
         projectId: String,
-        projectName: String
+        projectName: String = ""
     ): com.valdevra.sdk.codegen.SkeletonCompletionResult {
+        val resolvedName = projectName.trim().ifBlank {
+            repository?.getProject(projectId)?.name?.takeIf { it.isNotBlank() } ?: projectId
+        }
         val ws = storage ?: return com.valdevra.sdk.codegen.SkeletonCompletionResult(
             filesToWrite = emptyMap(),
             addedPaths = emptyList(),
@@ -326,7 +338,7 @@ class Valdevra private constructor(
         existingPaths.take(150).forEach { path ->
             snapshot[path] = ws.readFile(projectId, path, maxChars = 60_000)
         }
-        val result = codegen.completeAndroidSkeleton(projectName, snapshot)
+        val result = codegen.completeAndroidSkeleton(resolvedName, snapshot)
         result.filesToWrite.forEach { (path, content) ->
             val valid = safePatchEngine.validatePath(path)
             if (valid is ValdevraResult.Success) {
@@ -370,6 +382,272 @@ class Valdevra private constructor(
         path: String,
         rawContent: String
     ): com.valdevra.sdk.codegen.FileRepairOutcome = codegen.repairFile(path, rawContent)
+
+    /**
+     * Scans workspace source files and applies deterministic zero-token repairs
+     * (strip think tags/prose/fences, insert missing JVM package headers, recover common
+     * Kotlin/Compose imports, and close tiny 1–2 brace truncation deficits).
+     */
+    suspend fun autoRepairWorkspace(projectId: String): WorkspaceAutoRepairResult {
+        val ws = storage ?: return WorkspaceAutoRepairResult(projectId, 0, emptyMap())
+        val supportedExts = setOf("kt", "java", "kts", "js", "ts", "tsx", "jsx", "py", "xml", "json", "css")
+        val targetPaths = ws.listSourcePaths(projectId)
+            .filter { it.substringAfterLast('.', "").lowercase() in supportedExts }
+            .take(160)
+        val repaired = linkedMapOf<String, List<String>>()
+        targetPaths.forEach { path ->
+            if (safePatchEngine.validatePath(path) !is ValdevraResult.Success) return@forEach
+            val original = runCatching { ws.readFile(projectId, path, maxChars = 80_000) }.getOrNull() ?: return@forEach
+            if (original.isBlank()) return@forEach
+            val outcome = codegen.repairFile(path, original)
+            if (outcome.wasRepaired && outcome.content != original) {
+                ws.writeFile(projectId, path, outcome.content, saveHistorySnapshot = true)
+                repaired[path] = outcome.appliedFixes
+                artifactRegistry.registerContent(
+                    projectId = projectId,
+                    path = path,
+                    kind = if (path.contains("/test/", ignoreCase = true) || path.endsWith("Test.kt", true)) {
+                        ArtifactKind.TEST
+                    } else {
+                        ArtifactKind.SOURCE
+                    },
+                    content = outcome.content,
+                    origin = "ValdevraAutoRepair",
+                    summary = outcome.appliedFixes.joinToString(", ")
+                )
+            }
+        }
+        if (repaired.isNotEmpty()) {
+            val totalFixes = repaired.values.sumOf { it.size }
+            observability.record(
+                kind = TraceEventKind.TOOL_CALL,
+                title = "Auto-Repair Workspace: $projectId",
+                detail = "${repaired.size} file(s) repaired ($totalFixes fix(es)) across ${targetPaths.size} scanned",
+                success = true
+            )
+            eventBus.emit(
+                type = LifecycleEventType.ARTIFACT_REGISTERED,
+                subject = "AutoRepair",
+                detail = "${repaired.size} file(s) repaired ($totalFixes deterministic fix(es))",
+                projectId = projectId,
+                success = true
+            )
+        }
+        return WorkspaceAutoRepairResult(
+            projectId = projectId,
+            scannedFiles = targetPaths.size,
+            repairedFiles = repaired
+        )
+    }
+
+    /**
+     * Generates a complete, production-ready native Android Studio Kotlin/Compose app
+     * locally using 0 LLM tokens, persisting all files into a new project workspace.
+     */
+    suspend fun zeroTokenGenerateFullApp(
+        appName: String,
+        prompt: String
+    ): ValdevraResult<Pair<ProjectEntity, com.valdevra.sdk.codegen.ZeroTokenRunReport>> {
+        val repo = repository
+            ?: return ValdevraResult.Failure("NO_REPOSITORY", "Project repository is not attached.")
+        val ws = storage
+            ?: return ValdevraResult.Failure("NO_STORAGE", "Workspace storage is not attached.")
+        val startMs = System.currentTimeMillis()
+        val bundle = com.valdevra.sdk.codegen.ValdevraZeroTokenAppGenerator.generateFullApp(appName, prompt)
+        val project = repo.createProject(
+            name = bundle.projectName,
+            description = prompt.trim().ifBlank { "Zero-Tokens generated native Android app (${bundle.architectureTier})" }.take(240),
+            framework = FrameworkType.KOTLIN_COMPOSE
+        )
+        bundle.files.forEach { (path, content) ->
+            if (safePatchEngine.validatePath(path) is ValdevraResult.Success) {
+                ws.writeFile(project.id, path, content, saveHistorySnapshot = false)
+                artifactRegistry.registerContent(
+                    projectId = project.id,
+                    path = path,
+                    kind = if (path.contains("/test/", ignoreCase = true) || path.endsWith("Test.kt", true)) {
+                        ArtifactKind.TEST
+                    } else {
+                        ArtifactKind.SOURCE
+                    },
+                    content = content,
+                    origin = "ValdevraZeroTokenAppGenerator",
+                    summary = "Zero-Tokens full app (${bundle.featureModules.joinToString(", ")})"
+                )
+            }
+        }
+        val qg = ValdevraQualityGate.evaluate(project.id, bundle.files)
+        val sec = ValdevraSecurityAuditor.auditFiles(bundle.files)
+        val durationMs = (System.currentTimeMillis() - startMs).coerceAtLeast(1L)
+        val steps = listOf(
+            com.valdevra.sdk.codegen.ZeroTokenStepOutcome(
+                title = "App Architecture",
+                detail = "${bundle.architectureTier} · ${bundle.packageName}",
+                changesCount = bundle.files.size
+            ),
+            com.valdevra.sdk.codegen.ZeroTokenStepOutcome(
+                title = "Generated Modules",
+                detail = bundle.featureModules.joinToString(", "),
+                changesCount = bundle.featureModules.size
+            ),
+            com.valdevra.sdk.codegen.ZeroTokenStepOutcome(
+                title = "Quality Gate",
+                detail = "${qg.passedCount}/${qg.totalCount} checks · ${if (qg.gatePassed) "PASSED" else "NEEDS_ATTENTION"}",
+                changesCount = 0,
+                passed = qg.gatePassed
+            )
+        )
+        val report = com.valdevra.sdk.codegen.ZeroTokenRunReport(
+            action = com.valdevra.sdk.codegen.ZeroTokenAction.GENERATE_FULL_APP,
+            projectId = project.id,
+            projectName = project.name,
+            architectureTier = bundle.architectureTier,
+            addedPaths = bundle.files.keys.toList(),
+            updatedPaths = emptyList(),
+            repairedFiles = emptyMap(),
+            inferredDependencies = bundle.inferredDependencies,
+            inferredPermissions = bundle.inferredPermissions,
+            improvementsApplied = bundle.featureModules,
+            productionHardening = listOf("Zero-Token R8/ProGuard rules & release minify enabled", "Play-compliant app name & manifest exported hygiene"),
+            steps = steps,
+            qualityGateBefore = null,
+            qualityGateAfter = qg,
+            securityPassed = sec.passed,
+            securityFindingsCount = sec.findings.size,
+            tokensUsed = 0,
+            durationMs = durationMs
+        )
+        val score = ((qg.passedCount.toFloat() / qg.totalCount.coerceAtLeast(1)) * 100f).toInt()
+        codegen.recordBuildCompleted(
+            projectName = project.name,
+            tier = com.valdevra.sdk.codegen.GenerationTier.OFFLINE_SMALL,
+            filesGenerated = bundle.files.size,
+            durationMs = durationMs,
+            parallelBatches = 1,
+            qualityScore = score,
+            gatePassed = qg.gatePassed,
+            autoRepairsApplied = 0,
+            skeletonFilesAdded = bundle.files.size
+        )
+        observability.record(
+            kind = TraceEventKind.TOOL_CALL,
+            title = "Zero-Tokens Full App: ${project.name}",
+            detail = "${bundle.files.size} file(s) · 0 tokens · Gate ${qg.passedCount}/${qg.totalCount}",
+            success = qg.gatePassed,
+            latencyMs = durationMs,
+            tokensReported = 0
+        )
+        eventBus.emit(
+            type = LifecycleEventType.ARTIFACT_REGISTERED,
+            subject = project.name,
+            detail = "Generated complete Android app locally (${bundle.files.size} files, 0 tokens)",
+            projectId = project.id,
+            success = qg.gatePassed
+        )
+        return ValdevraResult.Success(project to report)
+    }
+
+    suspend fun zeroTokenRepairApp(projectId: String): ValdevraResult<com.valdevra.sdk.codegen.ZeroTokenRunReport> =
+        applyZeroTokenAction(projectId, com.valdevra.sdk.codegen.ZeroTokenAction.REPAIR_APP)
+
+    suspend fun zeroTokenImproveApp(projectId: String): ValdevraResult<com.valdevra.sdk.codegen.ZeroTokenRunReport> =
+        applyZeroTokenAction(projectId, com.valdevra.sdk.codegen.ZeroTokenAction.IMPROVE_APP)
+
+    suspend fun zeroTokenMakeProductionReady(projectId: String): ValdevraResult<com.valdevra.sdk.codegen.ZeroTokenRunReport> =
+        applyZeroTokenAction(projectId, com.valdevra.sdk.codegen.ZeroTokenAction.MAKE_PRODUCTION_READY)
+
+    private suspend fun applyZeroTokenAction(
+        projectId: String,
+        action: com.valdevra.sdk.codegen.ZeroTokenAction
+    ): ValdevraResult<com.valdevra.sdk.codegen.ZeroTokenRunReport> {
+        val ws = storage
+            ?: return ValdevraResult.Failure("NO_STORAGE", "Workspace storage is not attached.")
+        val projectName = repository?.getProject(projectId)?.name?.takeIf { it.isNotBlank() } ?: projectId
+        val paths = ws.listSourcePaths(projectId).take(160)
+        val snapshot = linkedMapOf<String, String>()
+        paths.forEach { rel ->
+            runCatching { ws.readFile(projectId, rel, maxChars = 80_000) }
+                .getOrNull()
+                ?.let { snapshot[rel] = it }
+        }
+        val patch = when (action) {
+            com.valdevra.sdk.codegen.ZeroTokenAction.REPAIR_APP ->
+                com.valdevra.sdk.codegen.ValdevraZeroTokenEngine.repairWorkspace(projectName, snapshot)
+            com.valdevra.sdk.codegen.ZeroTokenAction.IMPROVE_APP ->
+                com.valdevra.sdk.codegen.ValdevraZeroTokenEngine.improveWorkspace(projectName, snapshot)
+            com.valdevra.sdk.codegen.ZeroTokenAction.MAKE_PRODUCTION_READY ->
+                com.valdevra.sdk.codegen.ValdevraZeroTokenEngine.makeProductionReady(projectName, snapshot)
+            com.valdevra.sdk.codegen.ZeroTokenAction.GENERATE_FULL_APP ->
+                return ValdevraResult.Failure("UNSUPPORTED_ACTION", "Use zeroTokenGenerateFullApp for new apps.")
+        }
+        patch.filesToWrite.forEach { (path, content) ->
+            if (safePatchEngine.validatePath(path) is ValdevraResult.Success) {
+                ws.writeFile(projectId, path, content, saveHistorySnapshot = true)
+                artifactRegistry.registerContent(
+                    projectId = projectId,
+                    path = path,
+                    kind = if (path.contains("/test/", ignoreCase = true) || path.endsWith("Test.kt", true)) {
+                        ArtifactKind.TEST
+                    } else {
+                        ArtifactKind.SOURCE
+                    },
+                    content = content,
+                    origin = "ValdevraZeroToken:${action.name}",
+                    summary = "${action.label} (0 tokens)"
+                )
+            }
+        }
+        val score = ((patch.qualityGateAfter.passedCount.toFloat() / patch.qualityGateAfter.totalCount.coerceAtLeast(1)) * 100f).toInt()
+        codegen.recordBuildCompleted(
+            projectName = projectName,
+            tier = com.valdevra.sdk.codegen.GenerationTier.OFFLINE_SMALL,
+            filesGenerated = patch.addedPaths.size,
+            durationMs = patch.durationMs,
+            parallelBatches = 1,
+            qualityScore = score,
+            gatePassed = patch.qualityGateAfter.gatePassed,
+            autoRepairsApplied = patch.repairedFiles.values.sumOf { it.size },
+            skeletonFilesAdded = patch.addedPaths.size
+        )
+        observability.record(
+            kind = TraceEventKind.TOOL_CALL,
+            title = "Zero-Tokens ${action.label}: $projectName",
+            detail = "${patch.addedPaths.size} added, ${patch.updatedPaths.size} updated · 0 tokens · Gate ${patch.qualityGateAfter.passedCount}/${patch.qualityGateAfter.totalCount}",
+            success = patch.qualityGateAfter.gatePassed,
+            latencyMs = patch.durationMs,
+            tokensReported = 0
+        )
+        eventBus.emit(
+            type = LifecycleEventType.ARTIFACT_REGISTERED,
+            subject = projectName,
+            detail = "Zero-Tokens ${action.label}: ${patch.totalChanges} file(s) changed (0 tokens)",
+            projectId = projectId,
+            success = patch.qualityGateAfter.gatePassed
+        )
+        val archTier = com.valdevra.sdk.planner.ValdevraRequirementAnalyzer.analyze(projectName).architectureTier.label
+        return ValdevraResult.Success(
+            com.valdevra.sdk.codegen.ZeroTokenRunReport(
+                action = action,
+                projectId = projectId,
+                projectName = projectName,
+                architectureTier = archTier,
+                addedPaths = patch.addedPaths,
+                updatedPaths = patch.updatedPaths,
+                repairedFiles = patch.repairedFiles,
+                inferredDependencies = patch.inferredDependencies,
+                inferredPermissions = patch.inferredPermissions,
+                improvementsApplied = patch.improvementsApplied,
+                productionHardening = patch.productionHardening,
+                steps = patch.steps,
+                qualityGateBefore = patch.qualityGateBefore,
+                qualityGateAfter = patch.qualityGateAfter,
+                securityPassed = patch.securityPassed,
+                securityFindingsCount = patch.securityFindingsCount,
+                tokensUsed = 0,
+                durationMs = patch.durationMs
+            )
+        )
+    }
 
     suspend fun triggerRemoteBuild(request: RemoteBuildRequest): ValdevraResult<RemoteBuildResponse> {
         val result = remoteBuildAdapter.triggerBuild(request)
@@ -534,17 +812,19 @@ class Valdevra private constructor(
                 summary = template.name
             )
         }
+        val skeleton = completeAndroidProjectSkeleton(project.id, name)
+        val totalFiles = template.files.size + skeleton.addedPaths.size
         eventBus.emit(
             type = LifecycleEventType.ARTIFACT_REGISTERED,
             subject = template.name,
-            detail = "Scaffolded ${template.files.size} native Android files",
+            detail = "Scaffolded ${template.files.size} template file(s) + ${skeleton.addedPaths.size} Android skeleton file(s)",
             projectId = project.id,
             success = true
         )
         observability.record(
             kind = TraceEventKind.TOOL_CALL,
             title = "Scaffolded ${template.name}",
-            detail = "Created ${project.id} with ${template.files.size} native Android files"
+            detail = "Created ${project.id} with $totalFiles native Android file(s) (skeleton added=${skeleton.addedPaths.size}, updated=${skeleton.updatedPaths.size})"
         )
         return ValdevraResult.Success(project)
     }

@@ -142,7 +142,7 @@ class TerminalSession(
 }
 
 private val quickCommands = listOf(
-    "help", "valdevra", "gate", "security", "lint", "quality", "diagnose", "plan", "git", "blueprint", "report", "continuous", "symbols", "ls"
+    "help", "valdevra", "gate", "skeleton", "repair", "security", "lint", "quality", "diagnose", "plan", "git", "blueprint", "report", "continuous", "symbols", "ls"
 )
 
 private val sessionJson = Json { ignoreUnknownKeys = true }
@@ -431,7 +431,9 @@ private suspend fun runTerminalCommand(
             session.append("  quality             Run Pro Quality Report")
             session.append("  format <path>       Format a workspace source file")
             session.append("  autofix             Apply deterministic quality fixes")
-            session.append("  gate                Run Valdevra 6-check Quality Gate")
+            session.append("  gate                Run Valdevra 7-check Quality Gate")
+            session.append("  skeleton            Synthesize missing Android Gradle/Manifest/Theme/Test files")
+            session.append("  repair              Run zero-token auto-repair on workspace source files")
             session.append("  security            Run Valdevra security & Play-policy audit")
             session.append("  valdevra            Show embedded Valdevra SDK runtime status")
             session.append("  diagnose <log>      Analyze Kotlin/Gradle/Logcat error text")
@@ -733,6 +735,78 @@ private suspend fun runTerminalCommand(
                 val tag = if (check.passed) "PASS" else if (check.required) "FAIL" else "WARN"
                 val kind = if (check.passed) TerminalLineKind.SUCCESS else if (check.required) TerminalLineKind.ERROR else TerminalLineKind.WARNING
                 session.append("  [$tag] ${check.title} — ${check.evidence}", kind)
+            }
+        }
+
+        "skeleton" -> {
+            val projectName = withContext(Dispatchers.IO) { repository.getProject(projectId)?.name ?: projectId }
+            if (valdevra != null) {
+                val res = valdevra.completeAndroidProjectSkeleton(projectId, projectName)
+                if (res.totalChanges == 0) {
+                    session.append("Android skeleton complete (${res.detectedPackage}) — no files needed.", TerminalLineKind.SUCCESS)
+                } else {
+                    session.append(
+                        "Skeleton completed (${res.detectedPackage}): ${res.addedPaths.size} added, ${res.updatedPaths.size} updated",
+                        TerminalLineKind.SUCCESS
+                    )
+                    res.addedPaths.forEach { path ->
+                        onFileMutated?.invoke(path)
+                        session.append("  + $path", TerminalLineKind.SUCCESS, filePath = path, lineNumber = 1)
+                    }
+                    res.updatedPaths.forEach { path ->
+                        onFileMutated?.invoke(path)
+                        session.append("  ~ $path", TerminalLineKind.INFO, filePath = path, lineNumber = 1)
+                    }
+                    if (res.inferredDependencies.isNotEmpty()) {
+                        session.append("  Inferred deps: ${res.inferredDependencies.joinToString()}", TerminalLineKind.INFO)
+                    }
+                }
+            } else {
+                val files = loadWorkspaceFilesMap(projectId, storage)
+                val res = com.valdevra.sdk.codegen.ValdevraAndroidProjectSynthesizer.completeProjectSkeleton(projectName, files)
+                res.filesToWrite.forEach { (path, content) ->
+                    withContext(Dispatchers.IO) { storage.writeFile(projectId, path, content, saveHistorySnapshot = true) }
+                    onFileMutated?.invoke(path)
+                }
+                session.append(
+                    "Skeleton completed (${res.detectedPackage}): ${res.addedPaths.size} added, ${res.updatedPaths.size} updated",
+                    TerminalLineKind.SUCCESS
+                )
+            }
+        }
+
+        "repair" -> {
+            if (valdevra != null) {
+                val res = valdevra.autoRepairWorkspace(projectId)
+                if (res.modifiedFileCount == 0) {
+                    session.append("Auto-Repair: scanned ${res.scannedFiles} file(s), no deterministic fixes needed.", TerminalLineKind.SUCCESS)
+                } else {
+                    session.append(
+                        "Auto-Repair: ${res.modifiedFileCount} file(s) repaired (${res.totalFixesApplied} fix(es))",
+                        TerminalLineKind.SUCCESS
+                    )
+                    res.repairedFiles.forEach { (path, fixes) ->
+                        onFileMutated?.invoke(path)
+                        session.append("  ✓ $path — ${fixes.joinToString()}", TerminalLineKind.SUCCESS, filePath = path, lineNumber = 1)
+                    }
+                }
+            } else {
+                val files = loadWorkspaceFilesMap(projectId, storage)
+                var fixedCount = 0
+                files.forEach { (path, content) ->
+                    val out = com.valdevra.sdk.codegen.ValdevraAutoRepair.repairGeneratedFile(path, content)
+                    if (out.wasRepaired && out.content != content) {
+                        withContext(Dispatchers.IO) { storage.writeFile(projectId, path, out.content, saveHistorySnapshot = true) }
+                        onFileMutated?.invoke(path)
+                        fixedCount++
+                        session.append("  ✓ $path — ${out.appliedFixes.joinToString()}", TerminalLineKind.SUCCESS, filePath = path, lineNumber = 1)
+                    }
+                }
+                session.append(
+                    if (fixedCount == 0) "Auto-Repair: scanned ${files.size} file(s), no deterministic fixes needed."
+                    else "Auto-Repair: $fixedCount file(s) repaired.",
+                    TerminalLineKind.SUCCESS
+                )
             }
         }
 

@@ -35,6 +35,7 @@ import androidx.compose.material.icons.automirrored.rounded.Redo
 import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.automirrored.rounded.WrapText
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.BugReport
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
@@ -507,6 +508,29 @@ fun CodeEditorScreen(
                             modifier = Modifier.testTag("editor_format_button")
                         ) {
                             Icon(Icons.AutoMirrored.Rounded.FormatAlignLeft, contentDescription = "Format code")
+                        }
+                        IconButton(
+                            onClick = {
+                                val tab = tabs.getOrNull(activeIndex) ?: return@IconButton
+                                val outcome = com.valdevra.sdk.codegen.ValdevraAutoRepair.repairGeneratedFile(
+                                    path = tab.path,
+                                    rawContent = tab.value.text
+                                )
+                                if (outcome.wasRepaired && outcome.content != tab.value.text) {
+                                    updateActiveValue(TextFieldValue(outcome.content, TextRange(0)))
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar("Auto-repaired: ${outcome.appliedFixes.joinToString(", ")}")
+                                    }
+                                } else {
+                                    scope.launch {
+                                        snackbarHostState.showSnackbar("No deterministic auto-repairs needed.")
+                                    }
+                                }
+                            },
+                            enabled = activeTab != null,
+                            modifier = Modifier.testTag("editor_auto_repair_button")
+                        ) {
+                            Icon(Icons.Rounded.AutoFixHigh, contentDescription = "Zero-token auto-repair")
                         }
                         IconButton(
                             onClick = {

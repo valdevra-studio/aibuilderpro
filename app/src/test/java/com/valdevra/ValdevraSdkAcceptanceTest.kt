@@ -9,6 +9,7 @@ import androidx.compose.ui.test.junit4.createComposeRule
 import androidx.compose.ui.test.onNodeWithTag
 import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
+import androidx.compose.ui.test.performScrollTo
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.room.Room
@@ -803,7 +804,7 @@ class ValdevraSdkAcceptanceTest {
             storage.writeFile(project.id, "AppTest.kt", "class AppTest { fun ok() = Unit }", false)
             val passing = sdk.runQualityGate(project.id)
             assertTrue(passing.gatePassed)
-            assertEquals(6, passing.passedCount)
+            assertEquals(7, passing.passedCount)
             assertTrue(passing.toMarkdown().contains("PASSED"))
         } finally {
             repo.deleteProject(project.id)
@@ -1151,8 +1152,8 @@ class ValdevraSdkAcceptanceTest {
         templates.forEach { tpl ->
             val qg = com.valdevra.sdk.testing.ValdevraQualityGate.evaluate(tpl.id, tpl.files)
             assertTrue("Template ${tpl.id} failed required gate", qg.gatePassed)
-            assertEquals("Template ${tpl.id} should pass all 6 checks: ${qg.checks.filter { !it.passed }.map { it.id }}", 6, qg.totalCount)
-            assertEquals("Template ${tpl.id} had warnings: ${qg.checks.filter { !it.passed }.map { it.id }}", 6, qg.passedCount)
+            assertEquals("Template ${tpl.id} should pass all 7 checks: ${qg.checks.filter { !it.passed }.map { it.id }}", 7, qg.totalCount)
+            assertEquals("Template ${tpl.id} had warnings: ${qg.checks.filter { !it.passed }.map { it.id }}", 7, qg.passedCount)
         }
 
         composeRule.setContent {
@@ -1172,8 +1173,8 @@ class ValdevraSdkAcceptanceTest {
         composeRule.waitForIdle()
 
         composeRule.onNodeWithText("Native Android Templates (10/10)").assertIsDisplayed()
-        composeRule.onNodeWithTag("templates_list").performScrollToNode(hasText("Quality Gate 6/6 · Verified", substring = true))
-        composeRule.onAllNodes(hasText("Quality Gate 6/6 · Verified", substring = true)).let {
+        composeRule.onNodeWithTag("templates_list").performScrollToNode(hasText("Quality Gate 7/7 · Verified", substring = true))
+        composeRule.onAllNodes(hasText("Quality Gate 7/7 · Verified", substring = true)).let {
             assertTrue(it.fetchSemanticsNodes().isNotEmpty())
         }
 
@@ -1229,13 +1230,13 @@ class ValdevraSdkAcceptanceTest {
             composeRule.waitForIdle()
             composeRule.onNodeWithTag("terminal_command_input").performTextInput("gate")
             composeRule.onNodeWithTag("terminal_run_button").performClick()
-            composeRule.waitUntil(timeoutMillis = 5_000) {
-                composeRule.onAllNodes(hasText("Compose accessibility labels", substring = true))
-                    .fetchSemanticsNodes().isNotEmpty()
+            composeRule.waitUntil(timeoutMillis = 8_000) {
+                runCatching {
+                    composeRule.onNodeWithTag("terminal_output_list")
+                        .performScrollToNode(hasText("Quality Gate: PASSED (7/7 checks)", substring = true))
+                }.isSuccess
             }
-            composeRule.onNodeWithTag("terminal_output_list")
-                .performScrollToNode(hasText("Quality Gate: PASSED (6/6 checks)", substring = true))
-            composeRule.onNodeWithText("Quality Gate: PASSED (6/6 checks)", substring = true).assertIsDisplayed()
+            composeRule.onNodeWithText("Quality Gate: PASSED (7/7 checks)", substring = true).assertIsDisplayed()
         } finally {
             runBlocking(kotlinx.coroutines.Dispatchers.IO) {
                 repository.deleteProject(project.id)
@@ -1370,7 +1371,7 @@ class ValdevraSdkAcceptanceTest {
         templates.forEach { tpl ->
             val report = com.valdevra.sdk.testing.ValdevraQualityGate.evaluate(tpl.id, tpl.files)
             assertTrue("Template ${tpl.id} failed quality gate: ${report.checks}", report.gatePassed)
-            assertEquals("Template ${tpl.id} should pass all 6 checks: ${report.checks}", report.totalCount, report.passedCount)
+            assertEquals("Template ${tpl.id} should pass all 7 checks: ${report.checks}", report.totalCount, report.passedCount)
         }
 
         val structuredProviders = com.valdevra.sdk.discovery.ValdevraModelCatalog
@@ -2561,6 +2562,542 @@ import androidx.compose.runtime.Composable
             "Repeated failover from groq must mark groq unhealthy to avoid wasted retries",
             "groq" in sdk.usageTracker.unhealthyProviderIds()
         )
+    }
+
+    @Test
+    fun autoRepairWorkspace_repairsBrokenFile_registersArtifact_andRecordsEvent(): Unit = runBlocking {
+        val project = repository.createProject(
+            "AutoRepairProj",
+            "Verify zero-token workspace repair",
+            com.example.core.common.FrameworkType.KOTLIN_COMPOSE
+        )
+        try {
+            val target = "app/src/main/java/com/demo/auto/Greeting.kt"
+            storage.writeFile(
+                project.id,
+                target,
+                "<think>drafting</think>\n```kotlin\n@Composable\nfun Greeting() { Text(\"Hi\")\n```",
+                false
+            )
+            val res = valdevra.autoRepairWorkspace(project.id)
+            assertEquals(1, res.modifiedFileCount)
+            val fixes = res.repairedFiles[target].orEmpty()
+            assertTrue("Should strip think tags", "stripped_think_tags" in fixes)
+            assertTrue("Should insert package header", "inserted_package_header" in fixes)
+            assertTrue("Should add missing imports", "added_missing_imports" in fixes)
+            assertTrue("Should close missing brace", "closed_1_brace" in fixes)
+
+            val repairedText = storage.readFile(project.id, target)
+            assertTrue(repairedText.startsWith("package com.demo.auto"))
+            assertTrue(repairedText.contains("import androidx.compose.material3.Text"))
+            assertFalse(repairedText.contains("<think>"))
+            assertTrue(
+                valdevra.artifactRegistry.forProject(project.id).any {
+                    it.path == target && it.origin == "ValdevraAutoRepair"
+                }
+            )
+            assertTrue(valdevra.observability.events.value.any { "Auto-Repair Workspace" in it.title })
+        } finally {
+            repository.deleteProject(project.id)
+        }
+    }
+
+    @Test
+    fun ecosystemMetrics_rendersFastCodegenAndProviderHealthCards_andResetsHealth() {
+        valdevra.codegen.recordBuildCompleted(
+            projectName = "SpeedDemo",
+            tier = com.valdevra.sdk.codegen.GenerationTier.FREE_OR_FAST_CLOUD,
+            filesGenerated = 6,
+            durationMs = 1420L,
+            parallelBatches = 2,
+            qualityScore = 92,
+            gatePassed = true,
+            autoRepairsApplied = 3,
+            skeletonFilesAdded = 4
+        )
+        valdevra.recordHostAiCall(
+            providerId = "gemini_api",
+            modelId = "gemini-2.5-flash",
+            promptTokens = 120,
+            completionTokens = 80,
+            latencyMs = 240,
+            success = true
+        )
+
+        composeRule.setContent {
+            AppBuilderTheme {
+                ValdevraEcosystemScreen(
+                    valdevra = valdevra,
+                    activeProjectId = null,
+                    usageMetricsFlow = emptyFlow(),
+                    remoteBuildUrlFlow = kotlinx.coroutines.flow.flowOf(""),
+                    onOpenScaffoldedProject = {},
+                    onBack = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("eco_tab_metrics").performClick()
+        composeRule.waitForIdle()
+
+        val metricsList = composeRule.onNodeWithTag("eco_metrics_list")
+        metricsList.performScrollToNode(hasText("Fast Codegen Engine (1 build(s))", substring = true))
+        composeRule.onNodeWithText("SpeedDemo", substring = true).assertIsDisplayed()
+        metricsList.performScrollToNode(hasTestTag("eco_reset_health_button"))
+        composeRule.onNodeWithText("gemini_api", substring = true).assertIsDisplayed()
+        composeRule.onNodeWithTag("eco_reset_health_button").performClick()
+        composeRule.waitForIdle()
+        assertTrue(valdevra.usageTracker.providerHealth.value.isEmpty())
+    }
+
+    @Test
+    fun terminalScreen_skeletonAndRepairCommands_updateWorkspaceFiles() {
+        val container = com.example.core.common.AppContainer(context)
+        val project = runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val p = repository.createProject(
+                "CliSynthProj",
+                "Verify terminal skeleton and repair commands",
+                com.example.core.common.FrameworkType.KOTLIN_COMPOSE
+            )
+            storage.writeFile(
+                p.id,
+                "app/src/main/java/com/demo/CliScreen.kt",
+                "@Composable\nfun CliScreen() { Text(\"Hello\") }",
+                false
+            )
+            p
+        }
+        try {
+            val analyzer = com.example.core.storage.StaticAnalyzer(storage)
+            val indexer = com.example.core.storage.ProjectIndexer(storage)
+            val toolExecutor = com.example.core.tools.AgentToolExecutor(repository, storage, analyzer, indexer)
+
+            composeRule.setContent {
+                AppBuilderTheme {
+                    com.example.feature.terminal.TerminalScreen(
+                        projectId = project.id,
+                        repository = repository,
+                        storage = storage,
+                        analyzer = analyzer,
+                        toolExecutor = toolExecutor,
+                        aiEngine = container.unifiedAiEngine,
+                        settingsPrefs = container.settingsPreferences,
+                        valdevra = valdevra,
+                        onBack = {}
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("terminal_command_input").performTextInput("repair")
+            composeRule.onNodeWithTag("terminal_run_button").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000) {
+                composeRule.onAllNodes(hasText("Auto-Repair: 1 file(s) repaired", substring = true))
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+
+            composeRule.onNodeWithTag("terminal_command_input").performTextInput("skeleton")
+            composeRule.onNodeWithTag("terminal_run_button").performClick()
+            composeRule.waitUntil(timeoutMillis = 8_000) {
+                runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                    "settings.gradle.kts" in storage.listSourcePaths(project.id)
+                } &&
+                    runCatching {
+                        composeRule.onNodeWithTag("terminal_output_list")
+                            .performScrollToNode(hasText("Skeleton completed", substring = true))
+                    }.isSuccess
+            }
+            composeRule.onNodeWithText("Skeleton completed", substring = true).assertIsDisplayed()
+
+            val paths = runBlocking(kotlinx.coroutines.Dispatchers.IO) { storage.listSourcePaths(project.id) }
+            assertTrue("Expected settings.gradle.kts from skeleton command", "settings.gradle.kts" in paths)
+            assertTrue("Expected app/build.gradle.kts from skeleton command", "app/build.gradle.kts" in paths)
+        } finally {
+            runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                repository.deleteProject(project.id)
+            }
+        }
+    }
+
+    @Test
+    fun scaffoldTemplate_synthesizesCompleteAndroidStudioProject_withInferredDepsAndPermissions(): Unit = runBlocking {
+        // 1. Offline-first Room template should gain full Gradle/KSP/Manifest/MainActivity skeleton and pass 7/7 Quality Gate
+        val roomRes = valdevra.scaffoldTemplate("tpl_offline_first_room", "RoomNotesDemo")
+        assertTrue(roomRes is ValdevraResult.Success)
+        val roomProject = (roomRes as ValdevraResult.Success).value
+        try {
+            val paths = storage.listSourcePaths(roomProject.id)
+            assertTrue("Expected settings.gradle.kts", "settings.gradle.kts" in paths)
+            assertTrue("Expected root build.gradle.kts", "build.gradle.kts" in paths)
+            assertTrue("Expected app/build.gradle.kts", "app/build.gradle.kts" in paths)
+            assertTrue("Expected AndroidManifest.xml", "app/src/main/AndroidManifest.xml" in paths)
+            assertTrue("Expected MainActivity.kt", paths.any { it.endsWith("MainActivity.kt") })
+
+            val appGradle = storage.readFile(roomProject.id, "app/build.gradle.kts")
+            assertTrue("Expected Room KSP compiler dependency", appGradle.contains("""ksp("androidx.room:room-compiler:2.7.0")"""))
+            val qg = valdevra.runQualityGate(roomProject.id)
+            assertTrue("Scaffolded Room template must pass Quality Gate", qg.gatePassed)
+            assertEquals(7, qg.passedCount)
+        } finally {
+            repository.deleteProject(roomProject.id)
+        }
+
+        // 2. REST API template should automatically gain INTERNET permission and Retrofit dependency
+        val apiRes = valdevra.scaffoldTemplate("tpl_rest_api_client", "RestApiDemo")
+        assertTrue(apiRes is ValdevraResult.Success)
+        val apiProject = (apiRes as ValdevraResult.Success).value
+        try {
+            val manifest = storage.readFile(apiProject.id, "app/src/main/AndroidManifest.xml")
+            val appGradle = storage.readFile(apiProject.id, "app/build.gradle.kts")
+            assertTrue("Expected INTERNET permission in manifest", manifest.contains("android.permission.INTERNET"))
+            assertTrue("Expected Retrofit dependency", appGradle.contains("retrofit2:retrofit"))
+        } finally {
+            repository.deleteProject(apiProject.id)
+        }
+    }
+
+    @Test
+    fun codeEditor_autoRepairButton_fixesPackageImportsAndShowsSnackbar() {
+        val container = com.example.core.common.AppContainer(context)
+        val targetPath = "app/src/main/java/com/demo/editor/SampleScreen.kt"
+        val project = runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val p = repository.createProject(
+                "EditorRepairProj",
+                "Verify editor auto-repair button",
+                com.example.core.common.FrameworkType.KOTLIN_COMPOSE
+            )
+            storage.writeFile(
+                p.id,
+                targetPath,
+                "@Composable\nfun SampleScreen() { Text(\"Hi\")",
+                false
+            )
+            p
+        }
+        try {
+            composeRule.setContent {
+                AppBuilderTheme {
+                    com.example.feature.codeeditor.CodeEditorScreen(
+                        projectId = project.id,
+                        initialFilePath = targetPath,
+                        repository = repository,
+                        storage = storage,
+                        indexer = com.example.core.storage.ProjectIndexer(storage),
+                        analyzer = com.example.core.storage.StaticAnalyzer(storage),
+                        aiEngine = container.unifiedAiEngine,
+                        settingsPrefs = container.settingsPreferences,
+                        onBack = {},
+                        onOpenFileManager = {}
+                    )
+                }
+            }
+            composeRule.waitUntil(timeoutMillis = 5_000) {
+                composeRule.onAllNodes(hasTestTag("editor_auto_repair_button"))
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("editor_auto_repair_button").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000) {
+                composeRule.onAllNodes(hasText("Auto-repaired:", substring = true))
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("editor_save_button").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000) {
+                runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                    storage.readFile(project.id, targetPath).startsWith("package com.demo.editor")
+                }
+            }
+            val saved = runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                storage.readFile(project.id, targetPath)
+            }
+            assertTrue(saved.contains("import androidx.compose.material3.Text"))
+            assertTrue(saved.trimEnd().endsWith("}"))
+        } finally {
+            runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                repository.deleteProject(project.id)
+            }
+        }
+    }
+
+    @Test
+    fun synthesizer_infersLeastPrivilegePermissions_and_qualityGateFlagsMissingExported() {
+        val sampleKt = """
+            package com.demo.alerts
+            import androidx.core.app.NotificationCompat
+            import androidx.camera.lifecycle.ProcessCameraProvider
+            import android.os.VibrationEffect
+            class AlertHelper {
+                fun refs() = listOf(NotificationCompat.PRIORITY_DEFAULT, ProcessCameraProvider::class, VibrationEffect.DEFAULT_AMPLITUDE)
+            }
+        """.trimIndent()
+
+        // 1. Fresh manifest generation includes inferred least-privilege permissions and omits broad storage permissions
+        val fresh = com.valdevra.sdk.codegen.ValdevraAndroidProjectSynthesizer.completeProjectSkeleton(
+            projectName = "AlertsApp",
+            existingFiles = mapOf("app/src/main/java/com/demo/alerts/AlertHelper.kt" to sampleKt)
+        )
+        assertTrue(
+            fresh.inferredPermissions.containsAll(
+                listOf(
+                    "android.permission.POST_NOTIFICATIONS",
+                    "android.permission.CAMERA",
+                    "android.permission.VIBRATE"
+                )
+            )
+        )
+        val generatedManifest = fresh.filesToWrite.getValue("app/src/main/AndroidManifest.xml")
+        assertTrue(generatedManifest.contains("android.permission.POST_NOTIFICATIONS"))
+        assertTrue(generatedManifest.contains("android.permission.CAMERA"))
+        assertTrue(generatedManifest.contains("android.permission.VIBRATE"))
+        assertFalse(generatedManifest.contains("READ_EXTERNAL_STORAGE"))
+        assertFalse(generatedManifest.contains("READ_MEDIA_IMAGES"))
+        assertFalse(generatedManifest.contains("READ_MEDIA_VIDEO"))
+
+        // 2. Patching an existing manifest injects missing least-privilege permissions cleanly
+        val existingManifest = """
+            <?xml version="1.0" encoding="utf-8"?>
+            <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+                <application android:label="Alerts">
+                    <activity android:name=".MainActivity" android:exported="true">
+                        <intent-filter>
+                            <action android:name="android.intent.action.MAIN" />
+                            <category android:name="android.intent.category.LAUNCHER" />
+                        </intent-filter>
+                    </activity>
+                </application>
+            </manifest>
+        """.trimIndent()
+        val patched = com.valdevra.sdk.codegen.ValdevraAndroidProjectSynthesizer.completeProjectSkeleton(
+            projectName = "AlertsApp",
+            existingFiles = mapOf(
+                "app/src/main/java/com/demo/alerts/AlertHelper.kt" to sampleKt,
+                "app/src/main/AndroidManifest.xml" to existingManifest
+            )
+        )
+        assertTrue("app/src/main/AndroidManifest.xml" in patched.updatedPaths)
+        val patchedManifest = patched.filesToWrite.getValue("app/src/main/AndroidManifest.xml")
+        assertTrue(patchedManifest.contains("android.permission.POST_NOTIFICATIONS"))
+        assertTrue(patchedManifest.contains("android.permission.CAMERA"))
+        assertTrue(patchedManifest.contains("android.permission.VIBRATE"))
+
+        // 3. Quality Gate flags <activity> with <intent-filter> missing android:exported, passes once added
+        val badManifest = """
+            <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+                <application android:label="Demo">
+                    <activity android:name=".MainActivity">
+                        <intent-filter>
+                            <action android:name="android.intent.action.MAIN" />
+                            <category android:name="android.intent.category.LAUNCHER" />
+                        </intent-filter>
+                    </activity>
+                </application>
+            </manifest>
+        """.trimIndent()
+        val failingQg = com.valdevra.sdk.testing.ValdevraQualityGate.evaluate(
+            projectId = "manifest_test",
+            files = mapOf(
+                "app/src/main/java/com/demo/Main.kt" to "fun ok() = 1",
+                "app/src/main/AndroidManifest.xml" to badManifest
+            )
+        )
+        assertFalse(failingQg.gatePassed)
+        val exportedCheckFail = failingQg.checks.first { it.id == "manifest_exported_hygiene" }
+        assertFalse(exportedCheckFail.passed)
+        assertTrue(exportedCheckFail.required)
+
+        val passingQg = com.valdevra.sdk.testing.ValdevraQualityGate.evaluate(
+            projectId = "manifest_test",
+            files = mapOf(
+                "app/src/main/java/com/demo/Main.kt" to "fun ok() = 1",
+                "app/src/main/AndroidManifest.xml" to existingManifest
+            )
+        )
+        assertTrue(passingQg.gatePassed)
+        assertTrue(passingQg.checks.first { it.id == "manifest_exported_hygiene" }.passed)
+    }
+
+    @Test
+    fun zeroToken_generateFullApp_passesQualityGateAndUsesZeroTokens(): Unit = runBlocking {
+        val res = valdevra.zeroTokenGenerateFullApp(
+            appName = "HabitFlow",
+            prompt = "Offline habit tracker with Room database, REST API sync, WorkManager worker, analytics chart, and notifications"
+        )
+        assertTrue("Expected Success, got $res", res is ValdevraResult.Success)
+        val (project, report) = (res as ValdevraResult.Success).value
+        try {
+            assertEquals(0, report.tokensUsed)
+            assertTrue(report.qualityGateAfter.gatePassed)
+            assertEquals(7, report.qualityGateAfter.passedCount)
+            assertTrue(report.securityPassed)
+
+            val paths = storage.listSourcePaths(project.id)
+            assertTrue("settings.gradle.kts" in paths)
+            assertTrue("app/build.gradle.kts" in paths)
+            assertTrue("app/proguard-rules.pro" in paths)
+            assertTrue("RELEASE_CHECKLIST.md" in paths)
+            assertTrue(paths.any { it.endsWith("MainActivity.kt") })
+            assertTrue(paths.any { it.endsWith("HomeScreen.kt") })
+            assertTrue(paths.any { it.endsWith("DetailScreen.kt") })
+            assertTrue(paths.any { it.endsWith("SettingsScreen.kt") })
+            assertTrue(paths.any { it.endsWith("AnalyticsScreen.kt") })
+            assertTrue(paths.any { it.endsWith("AppDatabase.kt") })
+            assertTrue(paths.any { it.endsWith("RemoteApiService.kt") })
+            assertTrue(paths.any { it.endsWith("SyncWorker.kt") })
+            assertTrue(paths.any { it.endsWith("AppViewModelTest.kt") })
+
+            val manifest = storage.readFile(project.id, "app/src/main/AndroidManifest.xml")
+            assertTrue(manifest.contains("android.permission.INTERNET"))
+            assertTrue(manifest.contains("android.permission.POST_NOTIFICATIONS"))
+            assertTrue(manifest.contains("""android:allowBackup="false""""))
+            assertFalse(manifest.contains("READ_EXTERNAL_STORAGE"))
+
+            val gradle = storage.readFile(project.id, "app/build.gradle.kts")
+            assertTrue(gradle.contains("isMinifyEnabled = true"))
+            assertTrue(gradle.contains("isShrinkResources = true"))
+            assertTrue(gradle.contains("room-compiler"))
+            assertTrue(gradle.contains("retrofit2:retrofit"))
+            assertTrue(gradle.contains("work-runtime-ktx"))
+        } finally {
+            repository.deleteProject(project.id)
+        }
+    }
+
+    @Test
+    fun zeroToken_repairImproveAndMakeProductionReady_hardensBrokenWorkspace(): Unit = runBlocking {
+        val project = repository.createProject(
+            "BrokenZeroProj",
+            "Verify Zero-Tokens repair, improve, and production hardening",
+            com.example.core.common.FrameworkType.KOTLIN_COMPOSE
+        )
+        try {
+            val badKt = """
+                <think>planning...</think>
+                ```kotlin
+                @Composable
+                fun BrokenScreen() { Text("Hi") Icon(Icons.Rounded.Add)
+                ```
+            """.trimIndent()
+            val badActivity = """
+                package com.demo.broken
+                import android.os.Bundle
+                import androidx.activity.ComponentActivity
+                class MainActivity : ComponentActivity() {
+                    override fun onCreate(savedInstanceState: Bundle?) {
+                        super.onCreate(savedInstanceState)
+                    }
+                }
+            """.trimIndent()
+            val badManifest = """
+                <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+                    <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" />
+                    <application android:label="A Very Long App Name That Exceeds Play Store Limit" android:usesCleartextTraffic="true" android:allowBackup="true">
+                        <activity android:name=".MainActivity">
+                            <intent-filter>
+                                <action android:name="android.intent.action.MAIN" />
+                                <category android:name="android.intent.category.LAUNCHER" />
+                            </intent-filter>
+                        </activity>
+                    </application>
+                </manifest>
+            """.trimIndent()
+            storage.writeFile(project.id, "app/src/main/java/com/demo/broken/BrokenScreen.kt", badKt, false)
+            storage.writeFile(project.id, "app/src/main/java/com/demo/broken/MainActivity.kt", badActivity, false)
+            storage.writeFile(project.id, "app/src/main/AndroidManifest.xml", badManifest, false)
+            storage.writeFile(
+                project.id,
+                "app/src/main/res/values/strings.xml",
+                "<resources><string name=\"app_name\">A Very Long App Name That Exceeds Play Store Limit</string></resources>\n",
+                false
+            )
+
+            // 1. Repair fixes source package/imports/braces + manifest exported/cleartext
+            val repairRes = valdevra.zeroTokenRepairApp(project.id)
+            assertTrue(repairRes is ValdevraResult.Success)
+            val repairedScreen = storage.readFile(project.id, "app/src/main/java/com/demo/broken/BrokenScreen.kt")
+            assertTrue(repairedScreen.startsWith("package com.demo.broken"))
+            assertTrue(repairedScreen.contains("import androidx.compose.material3.Text"))
+            assertFalse(repairedScreen.contains("<think>"))
+            assertTrue(repairedScreen.trimEnd().endsWith("}"))
+
+            // 2. Make Production Ready strips broad storage, hardens backup, enables R8, adds checklist, passes 7/7 gate
+            val prodRes = valdevra.zeroTokenMakeProductionReady(project.id)
+            assertTrue(prodRes is ValdevraResult.Success)
+            val prodReport = (prodRes as ValdevraResult.Success).value
+            assertEquals(0, prodReport.tokensUsed)
+            assertTrue("Expected Quality Gate PASSED: ${prodReport.qualityGateAfter.checks}", prodReport.qualityGateAfter.gatePassed)
+            assertEquals(7, prodReport.qualityGateAfter.passedCount)
+
+            val manifest = storage.readFile(project.id, "app/src/main/AndroidManifest.xml")
+            assertFalse(manifest.contains("READ_EXTERNAL_STORAGE"))
+            assertTrue(manifest.contains("""android:usesCleartextTraffic="false""""))
+            assertTrue(manifest.contains("""android:allowBackup="false""""))
+            assertTrue(manifest.contains("""android:exported="true""""))
+            assertTrue(manifest.contains("""android:supportsRtl="true""""))
+
+            val activity = storage.readFile(project.id, "app/src/main/java/com/demo/broken/MainActivity.kt")
+            assertTrue(activity.contains("enableEdgeToEdge()"))
+
+            val strings = storage.readFile(project.id, "app/src/main/res/values/strings.xml")
+            val nameMatch = Regex("""<string name="app_name">([^<]+)</string>""").find(strings)
+            assertTrue((nameMatch?.groupValues?.get(1)?.length ?: 99) <= 30)
+
+            val gradle = storage.readFile(project.id, "app/build.gradle.kts")
+            assertTrue(gradle.contains("isMinifyEnabled = true"))
+            assertTrue("RELEASE_CHECKLIST.md" in storage.listSourcePaths(project.id))
+        } finally {
+            repository.deleteProject(project.id)
+        }
+    }
+
+    @Test
+    fun ecosystemZeroTokensTab_togglesAndGeneratesFullApp() {
+        var openedProjectId: String? = null
+        composeRule.setContent {
+            AppBuilderTheme {
+                ValdevraEcosystemScreen(
+                    valdevra = valdevra,
+                    activeProjectId = null,
+                    usageMetricsFlow = emptyFlow(),
+                    remoteBuildUrlFlow = kotlinx.coroutines.flow.flowOf(""),
+                    onOpenScaffoldedProject = { openedProjectId = it },
+                    onBack = {}
+                )
+            }
+        }
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("eco_tab_zero_tokens").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        // Toggle off then reactivate
+        composeRule.onNodeWithTag("zero_token_mode_switch").performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("zero_token_activate_button").assertIsDisplayed().performClick()
+        composeRule.waitForIdle()
+
+        // Select preset and generate full app with 0 tokens
+        composeRule.onNodeWithTag("zero_token_preset_tasks").performScrollTo().performClick()
+        composeRule.waitForIdle()
+        composeRule.onNodeWithTag("zero_token_generate_button").performScrollTo().performClick()
+        composeRule.waitForIdle()
+
+        composeRule.waitUntil(timeoutMillis = 12_000) {
+            composeRule.onAllNodes(hasTestTag("zero_token_report_card"), useUnmergedTree = true)
+                .fetchSemanticsNodes().isNotEmpty() ||
+                valdevra.codegen.recentBuilds.value.isNotEmpty()
+        }
+        try {
+            composeRule.onNodeWithTag("eco_zero_tokens_list")
+                .performScrollToNode(hasTestTag("zero_token_report_card"))
+            composeRule.onNodeWithTag("zero_token_report_card").assertIsDisplayed()
+            composeRule.onNodeWithTag("eco_zero_tokens_list")
+                .performScrollToNode(hasTestTag("zero_token_bottom_spacer"))
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("zero_token_open_project_button").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000) { !openedProjectId.isNullOrBlank() }
+            assertTrue(!openedProjectId.isNullOrBlank())
+        } finally {
+            runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                openedProjectId?.let { repository.deleteProject(it) }
+            }
+        }
     }
 }
 

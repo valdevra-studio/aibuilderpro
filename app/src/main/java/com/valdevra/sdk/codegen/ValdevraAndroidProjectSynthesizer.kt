@@ -8,7 +8,8 @@ data class SkeletonCompletionResult(
     val addedPaths: List<String>,
     val updatedPaths: List<String>,
     val inferredDependencies: List<String>,
-    val detectedPackage: String
+    val detectedPackage: String,
+    val inferredPermissions: List<String> = emptyList()
 ) {
     val totalChanges: Int get() = addedPaths.size + updatedPaths.size
 }
@@ -26,7 +27,15 @@ object ValdevraAndroidProjectSynthesizer {
 
     private val kotlinPkgRegex = Regex("""^\s*package\s+([A-Za-z][A-Za-z0-9_.]*)""", RegexOption.MULTILINE)
     private val activityClassRegex = Regex("""\bclass\s+([A-Za-z_][A-Za-z0-9_]*Activity)\b""")
-    private val networkUsageRegex = Regex("""\b(Retrofit|OkHttpClient|HttpURLConnection|HttpClient\(|ktor\.client)\b""")
+    private val networkUsageRegex = Regex("""\b(Retrofit|retrofit2\.|OkHttpClient|okhttp3\.|HttpURLConnection|HttpClient\(|ktor\.client)\b|@(?:GET|POST|PUT|DELETE|PATCH)\s*\(""")
+    private val permissionRules: List<Pair<Regex, String>> = listOf(
+        networkUsageRegex to "android.permission.INTERNET",
+        Regex("""\b(NotificationCompat|NotificationManagerCompat|NotificationChannel)\b""") to "android.permission.POST_NOTIFICATIONS",
+        Regex("""\b(ProcessCameraProvider|CameraSelector|ImageCapture)\b|androidx\.camera\.""") to "android.permission.CAMERA",
+        Regex("""\b(AudioRecord|MediaRecorder|SpeechRecognizer)\b""") to "android.permission.RECORD_AUDIO",
+        Regex("""\b(FusedLocationProviderClient|LocationManager)\b""") to "android.permission.ACCESS_FINE_LOCATION",
+        Regex("""\b(Vibrator|VibratorManager|VibrationEffect)\b""") to "android.permission.VIBRATE"
+    )
 
     private data class DependencyRule(
         val id: String,
@@ -157,6 +166,10 @@ object ValdevraAndroidProjectSynthesizer {
             allSourceText.contains("androidx.compose.") ||
             normalized.keys.any { it.endsWith("Screen.kt", true) || it.endsWith("Theme.kt", true) }
         val usesNetwork = networkUsageRegex.containsMatchIn(allSourceText)
+        val inferredPermissions = permissionRules
+            .filter { (regex, _) -> regex.containsMatchIn(allSourceText) }
+            .map { it.second }
+            .distinct()
         val matchedDeps = inferredDepRules.filter { it.markerRegex.containsMatchIn(allSourceText) }
         val inferredDepIds = matchedDeps.map { it.id }
 
@@ -255,11 +268,11 @@ object ValdevraAndroidProjectSynthesizer {
             filesToWrite[manifestPath] = generateManifest(
                 activityClass = detectedActivity,
                 themeName = themeName,
-                usesNetwork = usesNetwork
+                permissions = inferredPermissions.ifEmpty { if (usesNetwork) listOf("android.permission.INTERNET") else emptyList() }
             )
             if (existingManifest == null) added.add(manifestPath) else updated.add(manifestPath)
         } else {
-            val patchedManifest = patchManifest(existingManifest, usesNetwork)
+            val patchedManifest = patchManifest(existingManifest, inferredPermissions)
             if (patchedManifest != existingManifest) {
                 filesToWrite[manifestPath] = patchedManifest
                 updated.add(manifestPath)
@@ -408,7 +421,8 @@ object ValdevraAndroidProjectSynthesizer {
             addedPaths = added,
             updatedPaths = updated,
             inferredDependencies = inferredDepIds,
-            detectedPackage = detectedPkg
+            detectedPackage = detectedPkg,
+            inferredPermissions = inferredPermissions
         )
     }
 
@@ -578,14 +592,14 @@ object ValdevraAndroidProjectSynthesizer {
     private fun generateManifest(
         activityClass: String,
         themeName: String,
-        usesNetwork: Boolean
+        permissions: List<String>
     ): String = buildString {
         appendLine("""<?xml version="1.0" encoding="utf-8"?>""")
         appendLine("""<manifest xmlns:android="http://schemas.android.com/apk/res/android">""")
-        if (usesNetwork) {
-            appendLine("""    <uses-permission android:name="android.permission.INTERNET" />""")
-            appendLine()
+        permissions.distinct().forEach { perm ->
+            appendLine("""    <uses-permission android:name="$perm" />""")
         }
+        if (permissions.isNotEmpty()) appendLine()
         appendLine("    <application")
         appendLine("""        android:allowBackup="true"""")
         appendLine("""        android:label="@string/app_name"""")
@@ -608,16 +622,15 @@ object ValdevraAndroidProjectSynthesizer {
         appendLine("</manifest>")
     }
 
-    private fun patchManifest(existing: String, usesNetwork: Boolean): String {
+    private fun patchManifest(existing: String, permissions: List<String>): String {
         var updated = existing
-        if (usesNetwork && !updated.contains("android.permission.INTERNET")) {
-            val permLine = """    <uses-permission android:name="android.permission.INTERNET" />"""
-            updated = if (updated.contains("<application", ignoreCase = true)) {
-                updated.replaceFirst(
-                    Regex("""<application\b""", RegexOption.IGNORE_CASE),
-                    "$permLine\n\n    <application"
-                )
-            } else updated
+        val missingPerms = permissions.distinct().filter { perm -> !updated.contains(perm) }
+        if (missingPerms.isNotEmpty() && updated.contains("<application", ignoreCase = true)) {
+            val block = missingPerms.joinToString("\n") { """    <uses-permission android:name="$it" />""" }
+            updated = updated.replaceFirst(
+                Regex("""<application\b""", RegexOption.IGNORE_CASE),
+                "$block\n\n    <application"
+            )
         }
         if (updated.contains("<activity", ignoreCase = true)) {
             val activityRegex = Regex("""<activity\b([\s\S]*?)(/?>)""", RegexOption.IGNORE_CASE)

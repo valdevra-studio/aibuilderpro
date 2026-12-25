@@ -14,7 +14,9 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.AutoFixHigh
 import androidx.compose.material.icons.rounded.BugReport
+import androidx.compose.material.icons.rounded.Build
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.Security
@@ -68,6 +70,8 @@ internal fun ValdevraSecurityTab(
     var scanning by remember { mutableStateOf(false) }
     var auditReport by remember { mutableStateOf<SecurityAuditReport?>(null) }
     var qualityReport by remember { mutableStateOf<QualityGateReport?>(null) }
+    var skeletonResult by remember { mutableStateOf<com.valdevra.sdk.codegen.SkeletonCompletionResult?>(null) }
+    var repairResult by remember { mutableStateOf<com.valdevra.sdk.WorkspaceAutoRepairResult?>(null) }
 
     var injectionInput by remember { mutableStateOf("") }
     var injectionResult by remember { mutableStateOf<PromptInjectionCheckResult?>(null) }
@@ -193,6 +197,96 @@ internal fun ValdevraSecurityTab(
                                 Spacer(Modifier.width(6.dp))
                                 Text("Copy Quality Report MD")
                             }
+                        }
+                    }
+                }
+            }
+        }
+        // 1b. Android Skeleton & Zero-Token Self-Repair
+        item {
+            Card(
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+            ) {
+                Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, tint = ElectricCyan)
+                        Spacer(Modifier.width(8.dp))
+                        Text("Android Skeleton & Self-Repair", style = MaterialTheme.typography.titleSmall)
+                    }
+                    Text(
+                        "Deterministic zero-token tools: synthesize missing Gradle/Manifest/Theme/test files and auto-repair package headers, imports, fences, or minor brace deficits.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedButton(
+                        onClick = {
+                            val pid = activeProjectId ?: return@OutlinedButton
+                            scanning = true
+                            scope.launch {
+                                val res = valdevra.completeAndroidProjectSkeleton(pid)
+                                skeletonResult = res
+                                scanning = false
+                                onMessage(
+                                    if (res.totalChanges == 0) "Android project skeleton is already complete."
+                                    else "Skeleton updated: ${res.addedPaths.size} added, ${res.updatedPaths.size} updated"
+                                )
+                            }
+                        },
+                        enabled = activeProjectId != null && !scanning,
+                        modifier = Modifier.fillMaxWidth().testTag("security_complete_skeleton_button")
+                    ) {
+                        Icon(Icons.Rounded.Build, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Complete Android Skeleton")
+                    }
+                    OutlinedButton(
+                        onClick = {
+                            val pid = activeProjectId ?: return@OutlinedButton
+                            scanning = true
+                            scope.launch {
+                                val res = valdevra.autoRepairWorkspace(pid)
+                                repairResult = res
+                                scanning = false
+                                onMessage(
+                                    if (res.modifiedFileCount == 0) "Scanned ${res.scannedFiles} file(s): no deterministic fixes needed."
+                                    else "Auto-repaired ${res.modifiedFileCount} file(s) (${res.totalFixesApplied} fix(es))"
+                                )
+                            }
+                        },
+                        enabled = activeProjectId != null && !scanning,
+                        modifier = Modifier.fillMaxWidth().testTag("security_auto_repair_button")
+                    ) {
+                        Icon(Icons.Rounded.AutoFixHigh, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(Modifier.width(6.dp))
+                        Text("Auto-Repair Source Files")
+                    }
+                    skeletonResult?.let { sk ->
+                        Text(
+                            buildString {
+                                append("Skeleton (${sk.detectedPackage}): ${sk.addedPaths.size} added · ${sk.updatedPaths.size} updated")
+                                if (sk.inferredDependencies.isNotEmpty()) append(" · deps: ${sk.inferredDependencies.joinToString()}")
+                                if (sk.inferredPermissions.isNotEmpty()) {
+                                    append(" · perms: ${sk.inferredPermissions.joinToString { it.substringAfterLast('.') }}")
+                                }
+                            },
+                            style = MaterialTheme.typography.labelSmall,
+                            color = EmeraldSuccess
+                        )
+                    }
+                    repairResult?.let { rp ->
+                        Text(
+                            if (rp.modifiedFileCount == 0) "Self-repair: ${rp.scannedFiles} file(s) already clean."
+                            else "Self-repair: ${rp.modifiedFileCount} file(s) updated (${rp.totalFixesApplied} fix(es)).",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (rp.modifiedFileCount == 0) EmeraldSuccess else ElectricCyan
+                        )
+                        rp.repairedFiles.entries.take(6).forEach { (path, fixes) ->
+                            Text(
+                                "  • $path — ${fixes.joinToString()}",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
                     }
                 }
