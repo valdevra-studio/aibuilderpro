@@ -12,6 +12,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -31,6 +32,8 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Send
@@ -47,7 +50,9 @@ import androidx.compose.material.icons.rounded.Route
 import androidx.compose.material.icons.rounded.TabletAndroid
 import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material.icons.rounded.Widgets
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
@@ -92,6 +97,7 @@ import com.example.core.ai.providers.SharedHttpClient
 import com.example.core.common.BuildDiagnostic
 import com.example.core.common.DiagnosticSeverity
 import com.example.core.common.FrameworkType
+import com.example.core.common.HardwareMonitor
 import com.example.core.common.SettingsPreferences
 import com.example.core.common.StudioSettings
 import com.example.core.database.ApiEndpointEntity
@@ -107,9 +113,19 @@ import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.IndigoSpark
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.RoseError
+import com.valdevra.sdk.preview.PreviewDevicePreset
+import com.valdevra.sdk.preview.PreviewInspectionReport
+import com.valdevra.sdk.preview.PreviewWorkflowStage
+import com.valdevra.sdk.preview.ValdevraPreviewEngine
+import com.valdevra.sdk.templates.ValdevraBuildEnvDetector
+import com.valdevra.sdk.testing.ReleaseBuildEvidence
+import com.valdevra.sdk.testing.ReleaseGateReport
+import com.valdevra.sdk.testing.ReleaseGateStatus
+import com.valdevra.sdk.testing.ValdevraReleaseGate
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.Request
@@ -117,13 +133,7 @@ import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.ByteArrayOutputStream
 import java.util.UUID
 
-private val previewJson = Json { ignoreUnknownKeys = true }
-
-enum class DevicePreset(val label: String, val maxWidthDp: Int) {
-    PHONE("Phone", 380),
-    FOLDABLE("Foldable", 640),
-    FULL("Expanded", 1200)
-}
+private val previewJson = Json { ignoreUnknownKeys = true; encodeDefaults = true }
 
 @SuppressLint("SetJavaScriptEnabled")
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
@@ -135,12 +145,14 @@ fun PreviewScreen(
     analyzer: StaticAnalyzer,
     blueprintParser: ProjectBlueprintParser,
     settingsPrefs: SettingsPreferences,
+    hardwareMonitor: HardwareMonitor? = null,
     embeddedInWorkspace: Boolean = false,
     onBack: () -> Unit,
     onOpenFileInEditor: (String, Int?) -> Unit = { _, _ -> },
     onTestEndpointInApi: (ApiEndpointEntity) -> Unit = {}
 ) {
     val context = LocalContext.current
+    val resolvedHardwareMonitor = remember(context, hardwareMonitor) { hardwareMonitor ?: HardwareMonitor(context) }
     val clipboard = LocalClipboardManager.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -148,12 +160,14 @@ fun PreviewScreen(
     val project by repository.observeProject(projectId).collectAsStateWithLifecycle(initialValue = null)
     val settings by settingsPrefs.settings.collectAsStateWithLifecycle(initialValue = StudioSettings())
 
-    var devicePreset by remember { mutableStateOf(DevicePreset.PHONE) }
+    var devicePreset by remember { mutableStateOf(PreviewDevicePreset.PHONE) }
     var htmlPayload by remember { mutableStateOf<String?>(null) }
     var diagnostics by remember { mutableStateOf<List<BuildDiagnostic>>(emptyList()) }
     var qualityReport by remember { mutableStateOf<ProQualityReport?>(null) }
     var savedBuildReport by remember { mutableStateOf("") }
     var continuousCheckpoint by remember { mutableStateOf<ContinuousGenerationSession?>(null) }
+    var releaseGateReport by remember { mutableStateOf<ReleaseGateReport?>(null) }
+    var previewReport by remember { mutableStateOf<PreviewInspectionReport?>(null) }
     var blueprint by remember { mutableStateOf<ProjectBlueprint?>(null) }
     var selectedScreen by remember { mutableStateOf<BlueprintScreenNode?>(null) }
     var simulatedActionBanner by remember(projectId) { mutableStateOf<String?>(null) }
@@ -162,6 +176,9 @@ fun PreviewScreen(
     var remoteBuildOutput by remember { mutableStateOf<String?>(null) }
     var isBuildingRemote by remember { mutableStateOf(false) }
     var refreshNonce by remember { mutableIntStateOf(0) }
+    var releaseDetailsExpanded by remember { mutableStateOf(false) }
+    var showRecordEvidenceDialog by remember { mutableStateOf(false) }
+    var recordedEvidence by remember { mutableStateOf(ReleaseBuildEvidence()) }
     val consoleLogs = remember { mutableStateListOf<String>() }
     var jsReplInput by remember { mutableStateOf("") }
     var activeWebView by remember { mutableStateOf<WebView?>(null) }
@@ -202,6 +219,41 @@ fun PreviewScreen(
         if (selectedScreen == null || parsedBp.screens.none { it.name == selectedScreen?.name }) {
             selectedScreen = parsedBp.screens.firstOrNull()
         }
+
+        val workspaceFiles = withContext(Dispatchers.IO) {
+            buildMap {
+                sourceFiles.take(160).forEach { rel ->
+                    runCatching { storage.readFile(projectId, rel, maxChars = 40_000) }
+                        .getOrNull()
+                        ?.let { put(rel, it) }
+                }
+            }
+        }
+        val projectName = project?.name?.takeIf { it.isNotBlank() } ?: projectId
+        val rawEvidence = storage.readInternalMeta(projectId, "release_evidence.json")
+        val savedEvidence = if (rawEvidence.isNotBlank()) {
+            runCatching { previewJson.decodeFromString<ReleaseBuildEvidence>(rawEvidence) }.getOrDefault(ReleaseBuildEvidence())
+        } else {
+            ReleaseBuildEvidence()
+        }
+        recordedEvidence = savedEvidence
+        val evaluatedRelease = ValdevraReleaseGate.evaluate(
+            projectId = projectId,
+            projectName = projectName,
+            files = workspaceFiles,
+            evidence = savedEvidence
+        )
+        releaseGateReport = evaluatedRelease
+        val envCaps = ValdevraBuildEnvDetector.detect(resolvedHardwareMonitor.snapshot())
+        val buildFresh = savedEvidence.buildSucceeded && !evaluatedRelease.evidenceStale
+        previewReport = ValdevraPreviewEngine.inspect(
+            projectId = projectId,
+            files = workspaceFiles,
+            env = envCaps,
+            remoteBuildConfigured = settings.remoteBuildServerUrl.isNotBlank(),
+            buildVerified = buildFresh,
+            installVerified = buildFresh && savedEvidence.installVerified
+        )
 
         if (framework.supportsLiveWebPreview) {
             val htmlPath = sourceFiles.firstOrNull { it.endsWith("index.html", ignoreCase = true) }
@@ -267,24 +319,28 @@ fun PreviewScreen(
         ) {
             Row(
                 modifier = Modifier.fillMaxWidth().padding(vertical = 4.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
-                DevicePreset.entries.forEach { preset ->
-                    FilterChip(
-                        selected = devicePreset == preset,
-                        onClick = { devicePreset = preset },
-                        leadingIcon = {
-                            Icon(
-                                if (preset == DevicePreset.PHONE) Icons.Rounded.PhoneAndroid else Icons.Rounded.TabletAndroid,
-                                contentDescription = null,
-                                modifier = Modifier.size(15.dp)
-                            )
-                        },
-                        label = { Text(preset.label) }
-                    )
+                Row(
+                    modifier = Modifier.weight(1f).horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    PreviewDevicePreset.entries.forEach { preset ->
+                        FilterChip(
+                            selected = devicePreset == preset,
+                            onClick = { devicePreset = preset },
+                            leadingIcon = {
+                                Icon(
+                                    if (preset == PreviewDevicePreset.PHONE) Icons.Rounded.PhoneAndroid else Icons.Rounded.TabletAndroid,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                            },
+                            label = { Text(preset.label) }
+                        )
+                    }
                 }
-                Spacer(Modifier.weight(1f))
                 if (embeddedInWorkspace) {
                     IconButton(onClick = { refreshNonce++ }) {
                         Icon(Icons.Rounded.Refresh, contentDescription = "Reload preview", modifier = Modifier.size(18.dp))
@@ -313,7 +369,7 @@ fun PreviewScreen(
                 ) {
                     Surface(
                         modifier = Modifier
-                            .widthIn(max = devicePreset.maxWidthDp.dp)
+                            .widthIn(max = devicePreset.widthDp.dp)
                             .fillMaxSize(),
                         shape = MaterialTheme.shapes.medium,
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outline)
@@ -450,7 +506,7 @@ fun PreviewScreen(
                                 item {
                                     Box(modifier = Modifier.fillMaxWidth(), contentAlignment = Alignment.TopCenter) {
                                         Surface(
-                                            modifier = Modifier.widthIn(max = devicePreset.maxWidthDp.dp).fillMaxWidth(),
+                                            modifier = Modifier.widthIn(max = devicePreset.widthDp.dp).fillMaxWidth(),
                                             shape = MaterialTheme.shapes.large,
                                             color = MaterialTheme.colorScheme.surfaceContainer,
                                             border = BorderStroke(1.5.dp, ElectricCyan.copy(alpha = 0.6f))
@@ -607,6 +663,111 @@ fun PreviewScreen(
                                                 color = IndigoSpark,
                                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
                                             )
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        previewReport?.let { pr ->
+                            item {
+                                Surface(
+                                    shape = MaterialTheme.shapes.medium,
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier.fillMaxWidth().testTag("preview_sdk_workflow_card")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                text = "Preview SDK Workflow",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Text(
+                                                text = pr.activeMode.shortLabel,
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = ElectricCyan
+                                            )
+                                        }
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            PreviewWorkflowStage.entries.forEach { stage ->
+                                                val done = stage in pr.completedStages
+                                                val active = stage == pr.currentStage && !done
+                                                val stageColor = when {
+                                                    done -> EmeraldSuccess
+                                                    active -> ElectricCyan
+                                                    else -> MaterialTheme.colorScheme.onSurfaceVariant
+                                                }
+                                                Surface(
+                                                    shape = MaterialTheme.shapes.extraSmall,
+                                                    color = if (done) EmeraldSuccess.copy(alpha = 0.14f)
+                                                    else if (active) ElectricCyan.copy(alpha = 0.14f)
+                                                    else MaterialTheme.colorScheme.surfaceContainer,
+                                                    border = BorderStroke(1.dp, stageColor.copy(alpha = 0.35f))
+                                                ) {
+                                                    Text(
+                                                        text = "${if (done) "✓" else if (active) "▸" else "○"} ${stage.label}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = stageColor,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        if (pr.targets.isNotEmpty()) {
+                                            Text(
+                                                text = "Compose Targets (${pr.previewAnnotatedCount} @Preview · ${pr.screenCount} screens):",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                            )
+                                            pr.targets.take(10).forEach { target ->
+                                                Surface(
+                                                    shape = MaterialTheme.shapes.small,
+                                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                                    modifier = Modifier
+                                                        .fillMaxWidth()
+                                                        .minimumInteractiveComponentSize()
+                                                        .clickable { onOpenFileInEditor(target.filePath, target.line) }
+                                                ) {
+                                                    Column(modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)) {
+                                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                                            Text(
+                                                                text = target.composableName,
+                                                                style = MaterialTheme.typography.labelMedium,
+                                                                modifier = Modifier.weight(1f)
+                                                            )
+                                                            Text(
+                                                                text = if (target.hasPreviewAnnotation) "@Preview" else "Screen",
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = if (target.hasPreviewAnnotation) EmeraldSuccess else IndigoSpark
+                                                            )
+                                                        }
+                                                        val details = buildList {
+                                                            if (target.detectedStateFields.isNotEmpty()) {
+                                                                add("state: ${target.detectedStateFields.joinToString()}")
+                                                            }
+                                                            if (target.detectedActions.isNotEmpty()) {
+                                                                add("actions: ${target.detectedActions.joinToString()}")
+                                                            }
+                                                        }.joinToString(" · ")
+                                                        if (details.isNotBlank()) {
+                                                            Text(
+                                                                text = details,
+                                                                style = MaterialTheme.typography.labelSmall,
+                                                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                            )
+                                                        }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -802,6 +963,226 @@ fun PreviewScreen(
                             }
                         }
 
+                        releaseGateReport?.let { rg ->
+                            item {
+                                val gateColor = when (rg.currentStatus) {
+                                    ReleaseGateStatus.RELEASE_READY -> EmeraldSuccess
+                                    ReleaseGateStatus.TEST_VERIFIED -> ElectricCyan
+                                    ReleaseGateStatus.BUILD_VERIFIED -> IndigoSpark
+                                    ReleaseGateStatus.GENERATED -> AmberWarning
+                                }
+                                Surface(
+                                    shape = MaterialTheme.shapes.medium,
+                                    color = MaterialTheme.colorScheme.surfaceContainer,
+                                    border = BorderStroke(1.dp, gateColor.copy(alpha = 0.55f)),
+                                    modifier = Modifier.fillMaxWidth().testTag("preview_release_gate_card")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                text = "Release Gate",
+                                                style = MaterialTheme.typography.titleSmall,
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Surface(
+                                                shape = MaterialTheme.shapes.extraSmall,
+                                                color = gateColor.copy(alpha = 0.16f)
+                                            ) {
+                                                Text(
+                                                    text = rg.currentStatus.name,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = gateColor,
+                                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                                                )
+                                            }
+                                        }
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                                        ) {
+                                            rg.gates.forEach { g ->
+                                                val badgeColor = if (g.passed) EmeraldSuccess else MaterialTheme.colorScheme.onSurfaceVariant
+                                                Surface(
+                                                    shape = MaterialTheme.shapes.extraSmall,
+                                                    color = if (g.passed) EmeraldSuccess.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerLow,
+                                                    border = BorderStroke(1.dp, badgeColor.copy(alpha = 0.35f))
+                                                ) {
+                                                    Text(
+                                                        text = "${if (g.passed) "✓" else "○"} ${g.status.label}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = badgeColor,
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        if (rg.evidenceStale) {
+                                            Text(
+                                                text = "⚠ Stale build evidence: workspace files changed since last verified build.",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = AmberWarning
+                                            )
+                                        }
+                                        Text(
+                                            text = rg.environmentNote,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                        val failedPlay = rg.playReadiness.filter { it.required && !it.passed }
+                                        if (failedPlay.isNotEmpty()) {
+                                            Text(
+                                                text = "Play blockers: ${failedPlay.joinToString { it.title }}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = RoseError
+                                            )
+                                        }
+                                        if (releaseDetailsExpanded) {
+                                            Column(
+                                                modifier = Modifier
+                                                    .fillMaxWidth()
+                                                    .testTag("preview_release_gate_details"),
+                                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                                            ) {
+                                                Text(
+                                                    text = "Lifecycle Gates",
+                                                    style = MaterialTheme.typography.labelLarge
+                                                )
+                                                rg.gates.forEach { g ->
+                                                    Text(
+                                                        text = "${if (g.passed) "✓" else "○"} ${g.status.name}: ${g.evidence}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = if (g.passed) EmeraldSuccess else MaterialTheme.colorScheme.onSurfaceVariant
+                                                    )
+                                                    g.blockers.forEach { blocker ->
+                                                        Text(
+                                                            text = "  • $blocker",
+                                                            style = MaterialTheme.typography.labelSmall,
+                                                            color = AmberWarning
+                                                        )
+                                                    }
+                                                }
+                                                Spacer(Modifier.height(4.dp))
+                                                Text(
+                                                    text = "Google Play Readiness (${rg.playReadiness.count { it.passed }}/${rg.playReadiness.size})",
+                                                    style = MaterialTheme.typography.labelLarge
+                                                )
+                                                rg.playReadiness.forEach { item ->
+                                                    val badgeColor = when {
+                                                        item.passed -> EmeraldSuccess
+                                                        item.required -> RoseError
+                                                        else -> AmberWarning
+                                                    }
+                                                    val badge = if (item.passed) "PASS" else if (item.required) "FAIL" else "WARN"
+                                                    Text(
+                                                        text = "[$badge] ${item.title} — ${item.detail}",
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = badgeColor
+                                                    )
+                                                }
+                                            }
+                                        }
+                                        FlowRow(
+                                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                                        ) {
+                                            TextButton(
+                                                onClick = { showRecordEvidenceDialog = true },
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .testTag("preview_record_evidence_button")
+                                            ) {
+                                                Text("Record Verification")
+                                            }
+                                            TextButton(
+                                                onClick = { releaseDetailsExpanded = !releaseDetailsExpanded },
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .testTag("preview_toggle_release_details_button")
+                                            ) {
+                                                Text(if (releaseDetailsExpanded) "Hide Checks" else "Show Checks")
+                                            }
+                                            TextButton(
+                                                onClick = {
+                                                    clipboard.setText(AnnotatedString(rg.toMarkdown()))
+                                                    scope.launch { snackbarHostState.showSnackbar("Copied Release Gate report") }
+                                                },
+                                                modifier = Modifier
+                                                    .minimumInteractiveComponentSize()
+                                                    .testTag("preview_copy_release_gate_button")
+                                            ) {
+                                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(15.dp))
+                                                Spacer(Modifier.width(4.dp))
+                                                Text("Copy Report")
+                                            }
+                                            if (rg.hasRecordedEvidence) {
+                                                TextButton(
+                                                    onClick = {
+                                                        scope.launch {
+                                                            storage.writeInternalMeta(projectId, "release_evidence.json", "")
+                                                            refreshNonce++
+                                                            snackbarHostState.showSnackbar("Reset release evidence to GENERATED.")
+                                                        }
+                                                    },
+                                                    modifier = Modifier
+                                                        .minimumInteractiveComponentSize()
+                                                        .testTag("preview_clear_release_evidence_button")
+                                                ) {
+                                                    Text("Reset Evidence")
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        previewReport?.let { pr ->
+                            item {
+                                Surface(
+                                    shape = MaterialTheme.shapes.medium,
+                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
+                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                                    modifier = Modifier.fillMaxWidth().testTag("preview_modes_card")
+                                ) {
+                                    Column(
+                                        modifier = Modifier.padding(14.dp),
+                                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            text = "Preview SDK Modes (${pr.targets.size} targets)",
+                                            style = MaterialTheme.typography.titleSmall
+                                        )
+                                        pr.capabilities.forEach { cap ->
+                                            val capColor = if (cap.available) EmeraldSuccess else AmberWarning
+                                            Row(
+                                                modifier = Modifier.fillMaxWidth(),
+                                                horizontalArrangement = Arrangement.SpaceBetween,
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Text(
+                                                    text = cap.mode.shortLabel,
+                                                    style = MaterialTheme.typography.labelMedium
+                                                )
+                                                Text(
+                                                    text = cap.statusLabel,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = capColor
+                                                )
+                                            }
+                                        }
+                                        Text(
+                                            text = pr.honestyNote,
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                                        )
+                                    }
+                                }
+                            }
+                        }
+
                         bp?.readinessChecks?.let { checks ->
                             item {
                                 Text("Architecture & Build Readiness", style = MaterialTheme.typography.titleSmall)
@@ -848,11 +1229,29 @@ fun PreviewScreen(
                                                 } else {
                                                     isBuildingRemote = true
                                                     scope.launch {
-                                                        remoteBuildOutput = triggerRemoteBuild(
+                                                        val outcome = triggerRemoteBuild(
                                                             url = settings.remoteBuildServerUrl,
                                                             projectId = projectId,
                                                             storage = storage
                                                         )
+                                                        remoteBuildOutput = outcome.message
+                                                        if (outcome.succeeded) {
+                                                            val currentFp = releaseGateReport?.currentFingerprint.orEmpty()
+                                                            val recorded = ReleaseBuildEvidence(
+                                                                buildSucceeded = true,
+                                                                buildEnvironment = "Remote CI",
+                                                                buildLogSummary = outcome.message.take(240),
+                                                                sourceFingerprint = currentFp,
+                                                                recordedAtMs = System.currentTimeMillis()
+                                                            )
+                                                            storage.writeInternalMeta(
+                                                                projectId,
+                                                                "release_evidence.json",
+                                                                previewJson.encodeToString(recorded)
+                                                            )
+                                                            refreshNonce++
+                                                            snackbarHostState.showSnackbar("Remote CI build succeeded — Release Gate re-evaluated.")
+                                                        }
                                                         isBuildingRemote = false
                                                     }
                                                 }
@@ -918,16 +1317,188 @@ fun PreviewScreen(
             }
         }
     }
+
+    if (showRecordEvidenceDialog) {
+        RecordExternalEvidenceDialog(
+            initial = recordedEvidence,
+            sourceFingerprint = releaseGateReport?.currentFingerprint.orEmpty(),
+            onDismiss = { showRecordEvidenceDialog = false },
+            onSave = { updated ->
+                scope.launch {
+                    storage.writeInternalMeta(
+                        projectId,
+                        "release_evidence.json",
+                        previewJson.encodeToString(updated)
+                    )
+                    showRecordEvidenceDialog = false
+                    refreshNonce++
+                    snackbarHostState.showSnackbar("Saved verification evidence for fingerprint ${updated.sourceFingerprint}.")
+                }
+            }
+        )
+    }
 }
+
+@Composable
+private fun RecordExternalEvidenceDialog(
+    initial: ReleaseBuildEvidence,
+    sourceFingerprint: String,
+    onDismiss: () -> Unit,
+    onSave: (ReleaseBuildEvidence) -> Unit
+) {
+    var buildEnv by remember(initial) {
+        mutableStateOf(initial.buildEnvironment.ifBlank { "Android Studio / Local Gradle" })
+    }
+    var buildSucceeded by remember(initial) { mutableStateOf(initial.buildSucceeded) }
+    var buildSummary by remember(initial) { mutableStateOf(initial.buildLogSummary) }
+    var testsPassed by remember(initial) { mutableStateOf(initial.testsPassed) }
+    var testSummary by remember(initial) { mutableStateOf(initial.testSummary) }
+    var signedArtifact by remember(initial) { mutableStateOf(initial.signedArtifactVerified) }
+    var artifactPath by remember(initial) { mutableStateOf(initial.artifactPath) }
+    var installVerified by remember(initial) { mutableStateOf(initial.installVerified) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Record External Verification") },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Only record steps you actually verified in Android Studio, local Gradle, or CI. Editing any source file automatically invalidates fingerprint ${sourceFingerprint.ifBlank { "pending" }}.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                OutlinedTextField(
+                    value = buildEnv,
+                    onValueChange = { buildEnv = it },
+                    label = { Text("Build Environment") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth().testTag("evidence_env_input")
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .clickable { buildSucceeded = !buildSucceeded }
+                        .testTag("evidence_build_checkbox"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(checked = buildSucceeded, onCheckedChange = { buildSucceeded = it })
+                    Text("Gradle/CI build succeeded", style = MaterialTheme.typography.bodySmall)
+                }
+                if (buildSucceeded) {
+                    OutlinedTextField(
+                        value = buildSummary,
+                        onValueChange = { buildSummary = it },
+                        label = { Text("Build note (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .clickable { testsPassed = !testsPassed }
+                        .testTag("evidence_tests_checkbox"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(checked = testsPassed, onCheckedChange = { testsPassed = it })
+                    Text("Automated tests passed", style = MaterialTheme.typography.bodySmall)
+                }
+                if (testsPassed) {
+                    OutlinedTextField(
+                        value = testSummary,
+                        onValueChange = { testSummary = it },
+                        label = { Text("Test summary (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .clickable { signedArtifact = !signedArtifact }
+                        .testTag("evidence_signed_checkbox"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(checked = signedArtifact, onCheckedChange = { signedArtifact = it })
+                    Text("Signed APK/AAB verified", style = MaterialTheme.typography.bodySmall)
+                }
+                if (signedArtifact) {
+                    OutlinedTextField(
+                        value = artifactPath,
+                        onValueChange = { artifactPath = it },
+                        label = { Text("Artifact path (optional)") },
+                        singleLine = true,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .minimumInteractiveComponentSize()
+                        .clickable { installVerified = !installVerified }
+                        .testTag("evidence_install_checkbox"),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Checkbox(checked = installVerified, onCheckedChange = { installVerified = it })
+                    Text("Device install & launch verified", style = MaterialTheme.typography.bodySmall)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = {
+                    onSave(
+                        ReleaseBuildEvidence(
+                            buildSucceeded = buildSucceeded,
+                            buildEnvironment = buildEnv.trim(),
+                            buildLogSummary = buildSummary.trim().take(240),
+                            testsPassed = testsPassed,
+                            testSummary = testSummary.trim().take(240),
+                            signedArtifactVerified = signedArtifact,
+                            artifactPath = artifactPath.trim().take(240),
+                            installVerified = installVerified,
+                            sourceFingerprint = sourceFingerprint,
+                            recordedAtMs = System.currentTimeMillis()
+                        )
+                    )
+                },
+                modifier = Modifier.testTag("evidence_save_button")
+            ) {
+                Text("Save Evidence")
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Cancel")
+            }
+        }
+    )
+}
+
+private data class RemoteBuildOutcome(
+    val message: String,
+    val succeeded: Boolean
+)
 
 private suspend fun triggerRemoteBuild(
     url: String,
     projectId: String,
     storage: WorkspaceStorage
-): String = withContext(Dispatchers.IO) {
+): RemoteBuildOutcome = withContext(Dispatchers.IO) {
     val trimmedUrl = url.trim()
     if (!trimmedUrl.startsWith("https://", ignoreCase = true)) {
-        return@withContext "Refused: Remote build endpoint must use https:// to protect project archives."
+        return@withContext RemoteBuildOutcome(
+            message = "Refused: Remote build endpoint must use https:// to protect project archives.",
+            succeeded = false
+        )
     }
     runCatching {
         val baos = ByteArrayOutputStream()
@@ -935,10 +1506,20 @@ private suspend fun triggerRemoteBuild(
         val body = baos.toByteArray().toRequestBody("application/zip".toMediaType())
         val req = Request.Builder().url(trimmedUrl).post(body).build()
         SharedHttpClient.client.newCall(req).execute().use { resp ->
-            "HTTP ${resp.code}: ${resp.body?.string()?.take(500).orEmpty()}"
+            val text = resp.body?.string()?.take(500).orEmpty()
+            val isQueuedOnly = resp.code == 202 ||
+                text.contains("queued", ignoreCase = true) ||
+                text.contains("accepted", ignoreCase = true)
+            RemoteBuildOutcome(
+                message = "HTTP ${resp.code}: $text",
+                succeeded = resp.code == 200 && !isQueuedOnly
+            )
         }
     }.getOrElse { err ->
-        "Remote build connection failed: ${err.localizedMessage}"
+        RemoteBuildOutcome(
+            message = "Remote build connection failed: ${err.localizedMessage}",
+            succeeded = false
+        )
     }
 }
 

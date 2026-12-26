@@ -220,6 +220,8 @@ class ExampleUnitTest {
 
         val (_, androidCi) = ProjectScaffolder.ciWorkflowFile(FrameworkType.KOTLIN_COMPOSE, "DemoApp")
         assertTrue(androidCi.contains("java-version: '21'"))
+        assertTrue(androidCi.contains("contents: read"))
+        assertTrue(androidCi.contains("testDebugUnitTest"))
         assertFalse(androidCi.contains("java-version: '17'"))
     }
 

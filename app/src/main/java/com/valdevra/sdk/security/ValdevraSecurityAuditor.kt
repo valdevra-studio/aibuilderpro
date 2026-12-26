@@ -64,6 +64,7 @@ object ValdevraSecurityAuditor {
         Triple("GitHub Token", Regex("""ghp_[A-Za-z0-9]{20,}"""), "Remove token and rotate it immediately."),
         Triple("Slack Bot Token", Regex("""xoxb-[0-9A-Za-z\-]{10,}"""), "Remove token and store outside the repository."),
         Triple("Private Key Material", Regex("""-----BEGIN (?:RSA |EC )?PRIVATE KEY-----"""), "Never embed private keys in app source or assets."),
+        Triple("AWS Access Key", Regex("""\bAKIA[0-9A-Z]{16}\b"""), "Remove AWS access key and rotate it immediately; use short-lived IAM credentials."),
         Triple("Bearer Token", Regex("""Bearer\s+[A-Za-z0-9\-_\.]{20,}""", RegexOption.IGNORE_CASE), "Do not hardcode session or bearer tokens.")
     )
 
@@ -166,6 +167,39 @@ object ValdevraSecurityAuditor {
                 message = "android:allowBackup=\"true\" is enabled — verify backup_rules/data_extraction_rules exclude sensitive tokens.",
                 remediation = "Configure explicit extraction rules or set android:allowBackup=\"false\" for apps handling sensitive credentials."
             )
+        ),
+        Triple(
+            "Hardcoded Signing Password",
+            Regex("""\b(?:storePassword|keyPassword)\s*(?:=\s*|\s+)["'][^"'${'$'}]{3,}["']"""),
+            SecurityFinding(
+                id = "hardcoded_signing_password",
+                severity = SecuritySeverity.CRITICAL,
+                category = "Signing Security",
+                message = "Hardcoded keystore or signing key password literal detected.",
+                remediation = "Load signing passwords from environment variables or a secure CI secret manager instead of committing literals."
+            )
+        ),
+        Triple(
+            "Insecure WebView File Access",
+            Regex("""\b(?:allowFileAccessFromFileURLs|allowUniversalAccessFromFileURLs)\s*=\s*true"""),
+            SecurityFinding(
+                id = "webview_file_access",
+                severity = SecuritySeverity.HIGH,
+                category = "WebView Security",
+                message = "WebView allows file:// cross-origin or universal file access.",
+                remediation = "Set allowFileAccessFromFileURLs and allowUniversalAccessFromFileURLs to false and serve local assets safely."
+            )
+        ),
+        Triple(
+            "Insecure Cleartext HTTP URL",
+            Regex("""["']http://(?!localhost\b|127\.0\.0\.1\b|10\.0\.2\.2\b|schemas\.android\.com\b|www\.w3\.org\b|www\.apache\.org\b)[A-Za-z0-9.\-:]+"""),
+            SecurityFinding(
+                id = "cleartext_http_url",
+                severity = SecuritySeverity.MEDIUM,
+                category = "Network Security",
+                message = "Hardcoded cleartext http:// URL detected.",
+                remediation = "Use https:// for remote endpoints to protect data in transit."
+            )
         )
     )
 
@@ -214,7 +248,13 @@ object ValdevraSecurityAuditor {
                         )
                     }
                 }
+                val trimmedLine = lineText.trim()
+                val isCommentOrXmlNs = trimmedLine.startsWith("//") ||
+                    trimmedLine.startsWith("*") ||
+                    trimmedLine.startsWith("<!--") ||
+                    trimmedLine.startsWith("xmlns")
                 codeRiskRules.forEach { (_, regex, template) ->
+                    if (template.id == "cleartext_http_url" && isCommentOrXmlNs) return@forEach
                     if (regex.containsMatchIn(lineText)) {
                         findings.add(
                             template.copy(

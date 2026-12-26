@@ -178,6 +178,14 @@ object ValdevraErrorAnalyzer {
     private fun classifyFailure(lower: String): Pair<ErrorCategory, String> = when {
         "outofmemoryerror" in lower || "failed to allocate" in lower ->
             ErrorCategory.OUT_OF_MEMORY to "Downsample bitmaps, paginate large lists with LazyColumn, and avoid retaining Activity references."
+        "default firebaseapp is not initialized" in lower || "google-services.json" in lower ->
+            ErrorCategory.RESOURCE_MANIFEST to "Provision Firebase and add app/google-services.json, or guard FirebaseApp.initializeApp(context) returning null before calling Firebase SDKs."
+        "android:exported needs to be explicitly specified" in lower || ("targeting s+" in lower && "exported" in lower) ->
+            ErrorCategory.RESOURCE_MANIFEST to "Add android:exported=\"true\" (or \"false\") to every activity, service, or receiver declaring an <intent-filter> in AndroidManifest.xml."
+        "validatesigningrelease" in lower || ("keystore" in lower && ("password" in lower || "tampered" in lower || "not found" in lower)) || "signingconfig" in lower ->
+            ErrorCategory.PERMISSION_SECURITY to "Verify release keystore path and signing password environment variables/CI secrets without committing credentials to the repository."
+        "missing class" in lower && ("r8" in lower || "minify" in lower || "proguard" in lower) || "missing_rules.txt" in lower ->
+            ErrorCategory.GRADLE_DEPENDENCY to "Add targeted -keep or -dontwarn rules for the missing class in app/proguard-rules.pro and verify transitive dependencies."
         "compositionlocal" in lower || "composable invocations" in lower || "not provided" in lower && "compose" in lower || "rememberobserver" in lower ->
             ErrorCategory.COMPOSE_RUNTIME to "Wrap the UI in the required CompositionLocalProvider / Theme and keep @Composable calls inside Compose scopes."
         "activitynotfoundexception" in lower || "resources\$notfoundexception" in lower || "inflateexception" in lower ->

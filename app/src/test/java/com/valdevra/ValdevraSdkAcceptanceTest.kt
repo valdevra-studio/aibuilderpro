@@ -2933,6 +2933,12 @@ import androidx.compose.runtime.Composable
             assertTrue("app/build.gradle.kts" in paths)
             assertTrue("app/proguard-rules.pro" in paths)
             assertTrue("RELEASE_CHECKLIST.md" in paths)
+            assertTrue(".github/workflows/android-ci.yml" in paths)
+            assertTrue("gradle/wrapper/gradle-wrapper.properties" in paths)
+            val checklist = storage.readFile(project.id, "RELEASE_CHECKLIST.md")
+            assertTrue(checklist.contains("Release Gate Status:** `GENERATED`"))
+            assertTrue(checklist.contains("## Google Play Readiness"))
+            assertTrue(checklist.contains(".github/workflows/android-ci.yml"))
             assertTrue(paths.any { it.endsWith("MainActivity.kt") })
             assertTrue(paths.any { it.endsWith("HomeScreen.kt") })
             assertTrue(paths.any { it.endsWith("DetailScreen.kt") })
@@ -2955,6 +2961,11 @@ import androidx.compose.runtime.Composable
             assertTrue(gradle.contains("room-compiler"))
             assertTrue(gradle.contains("retrofit2:retrofit"))
             assertTrue(gradle.contains("work-runtime-ktx"))
+            assertTrue(gradle.contains("ui-tooling-preview"))
+
+            val previewReport = valdevra.inspectPreview(project.id)
+            assertTrue("Expected at least one @Preview target in generated app", previewReport.previewAnnotatedCount >= 1)
+            assertTrue(previewReport.targets.any { it.composableName == "HomeScreenPreview" && it.hasPreviewAnnotation })
         } finally {
             repository.deleteProject(project.id)
         }
@@ -3099,5 +3110,724 @@ import androidx.compose.runtime.Composable
             }
         }
     }
+
+    @Test
+    fun appCheckInit_skipsGracefullyWhenFirebaseAppUninitialized() {
+        org.robolectric.shadows.ShadowLog.clear()
+        val prevApps = com.google.firebase.FirebaseApp.getApps(context)
+        if (prevApps.isEmpty()) {
+            com.example.core.security.configureAppCheck(context, null)
+            val appCheckLogs = org.robolectric.shadows.ShadowLog.getLogsForTag("AppCheckInit")
+            assertFalse(
+                "AppCheckInit must not log IllegalStateException when FirebaseApp is uninitialized",
+                appCheckLogs.any { it.throwable is IllegalStateException }
+            )
+            assertTrue(
+                "AppCheckInit should log a clean warning skipping initialization",
+                appCheckLogs.any { it.type == android.util.Log.WARN && it.msg.contains("skipping App Check", ignoreCase = true) }
+            )
+        } else {
+            // If FirebaseApp was already initialized in this JVM, still verify no crash occurs.
+            com.example.core.security.configureAppCheck(context, null)
+        }
+    }
+
+    @Test
+    fun releaseGate_enforcesEvidenceProgressionAndPlayReadiness() {
+        val compliantFiles = mapOf(
+            "settings.gradle.kts" to "rootProject.name = \"CleanApp\"",
+            "build.gradle.kts" to "plugins { id(\"com.android.application\") apply false }",
+            "app/proguard-rules.pro" to "-keep class com.demo.clean.** { *; }",
+            "app/build.gradle.kts" to """
+                android {
+                    compileSdk = 36
+                    defaultConfig {
+                        applicationId = "com.demo.clean"
+                        minSdk = 24
+                        targetSdk = 36
+                    }
+                    buildTypes {
+                        release {
+                            isMinifyEnabled = true
+                        }
+                    }
+                }
+            """.trimIndent(),
+            "app/src/main/res/values/strings.xml" to "<resources><string name=\"app_name\">CleanApp</string></resources>",
+            "app/src/main/AndroidManifest.xml" to """
+                <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+                    <application android:label="@string/app_name" android:allowBackup="false" android:usesCleartextTraffic="false">
+                        <activity android:name=".MainActivity" android:exported="true">
+                            <intent-filter>
+                                <action android:name="android.intent.action.MAIN" />
+                                <category android:name="android.intent.category.LAUNCHER" />
+                            </intent-filter>
+                        </activity>
+                    </application>
+                </manifest>
+            """.trimIndent(),
+            "app/src/main/java/com/demo/clean/MainActivity.kt" to """
+                package com.demo.clean
+                fun mainEntry() = "ok"
+            """.trimIndent()
+        )
+
+        // 1. Without external build/test/signing evidence, project honestly stays at GENERATED
+        val unverified = com.valdevra.sdk.testing.ValdevraReleaseGate.evaluate(
+            projectId = "clean_proj",
+            projectName = "CleanApp",
+            files = compliantFiles
+        )
+        assertEquals(com.valdevra.sdk.testing.ReleaseGateStatus.GENERATED, unverified.currentStatus)
+        assertFalse(unverified.isReleaseReady)
+        assertTrue(unverified.gates.first { it.status == com.valdevra.sdk.testing.ReleaseGateStatus.BUILD_VERIFIED }.blockers.any { it.contains("Gradle/CI", ignoreCase = true) })
+        assertTrue(unverified.gates.first { it.status == com.valdevra.sdk.testing.ReleaseGateStatus.TEST_VERIFIED }.blockers.any { it.contains("test", ignoreCase = true) })
+        assertTrue(unverified.gates.first { it.status == com.valdevra.sdk.testing.ReleaseGateStatus.RELEASE_READY }.blockers.any { it.contains("Signed", ignoreCase = true) })
+
+        // 2. Build evidence alone advances only to BUILD_VERIFIED
+        val buildOnly = com.valdevra.sdk.testing.ValdevraReleaseGate.evaluate(
+            projectId = "clean_proj",
+            projectName = "CleanApp",
+            files = compliantFiles,
+            evidence = com.valdevra.sdk.testing.ReleaseBuildEvidence(
+                buildSucceeded = true,
+                buildEnvironment = "CI Linux"
+            )
+        )
+        assertEquals(com.valdevra.sdk.testing.ReleaseGateStatus.BUILD_VERIFIED, buildOnly.currentStatus)
+        assertFalse(buildOnly.isReleaseReady)
+
+        // 3. Build + test evidence without signing advances only to TEST_VERIFIED
+        val testOnly = com.valdevra.sdk.testing.ValdevraReleaseGate.evaluate(
+            projectId = "clean_proj",
+            projectName = "CleanApp",
+            files = compliantFiles,
+            evidence = com.valdevra.sdk.testing.ReleaseBuildEvidence(
+                buildSucceeded = true,
+                buildEnvironment = "CI Linux",
+                testsPassed = true,
+                testSummary = "10/10 passed"
+            )
+        )
+        assertEquals(com.valdevra.sdk.testing.ReleaseGateStatus.TEST_VERIFIED, testOnly.currentStatus)
+        assertFalse(testOnly.isReleaseReady)
+
+        // 4. Full evidence + Play-compliant files reaches RELEASE_READY
+        val fullEvidence = com.valdevra.sdk.testing.ReleaseBuildEvidence(
+            buildSucceeded = true,
+            buildEnvironment = "CI Linux",
+            testsPassed = true,
+            testSummary = "10/10 passed",
+            signedArtifactVerified = true,
+            artifactPath = "app-release.aab",
+            installVerified = true
+        )
+        val ready = com.valdevra.sdk.testing.ValdevraReleaseGate.evaluate(
+            projectId = "clean_proj",
+            projectName = "CleanApp",
+            files = compliantFiles,
+            evidence = fullEvidence
+        )
+        assertEquals(com.valdevra.sdk.testing.ReleaseGateStatus.RELEASE_READY, ready.currentStatus)
+        assertTrue(ready.isReleaseReady)
+        assertTrue(ready.toMarkdown().contains("`RELEASE_READY`"))
+
+        // 5. Broad storage permission or outdated targetSdk blocks RELEASE_READY even with full evidence
+        val storageViolation = compliantFiles.toMutableMap().apply {
+            put(
+                "app/src/main/AndroidManifest.xml",
+                getValue("app/src/main/AndroidManifest.xml").replace(
+                    "<application",
+                    "<uses-permission android:name=\"android.permission.READ_EXTERNAL_STORAGE\" />\n    <application"
+                )
+            )
+        }
+        val blockedStorage = com.valdevra.sdk.testing.ValdevraReleaseGate.evaluate(
+            projectId = "clean_proj",
+            projectName = "CleanApp",
+            files = storageViolation,
+            evidence = fullEvidence
+        )
+        assertEquals(com.valdevra.sdk.testing.ReleaseGateStatus.TEST_VERIFIED, blockedStorage.currentStatus)
+        assertFalse(blockedStorage.isReleaseReady)
+        assertFalse(blockedStorage.playReadiness.first { it.id == "no_broad_storage" }.passed)
+
+        val lowTargetSdk = compliantFiles.toMutableMap().apply {
+            put(
+                "app/build.gradle.kts",
+                getValue("app/build.gradle.kts").replace("targetSdk = 36", "targetSdk = 33")
+            )
+        }
+        val blockedTarget = com.valdevra.sdk.testing.ValdevraReleaseGate.evaluate(
+            projectId = "clean_proj",
+            projectName = "CleanApp",
+            files = lowTargetSdk,
+            evidence = fullEvidence
+        )
+        assertEquals(com.valdevra.sdk.testing.ReleaseGateStatus.TEST_VERIFIED, blockedTarget.currentStatus)
+        assertFalse(blockedTarget.isReleaseReady)
+        assertFalse(blockedTarget.playReadiness.first { it.id == "target_api" }.passed)
+    }
+
+    @Test
+    fun previewEngine_extractsScreensAndPreviews_andReportsHonestCapabilities() {
+        val sampleFiles = mapOf(
+            "app/src/main/java/com/demo/ui/HomeScreen.kt" to """
+                package com.demo.ui
+                import androidx.compose.material3.Button
+                import androidx.compose.material3.Text
+                import androidx.compose.runtime.*
+                import androidx.compose.ui.tooling.preview.Preview
+
+                @Composable
+                fun HomeScreen() {
+                    var count by remember { mutableStateOf(0) }
+                    val query by remember { mutableStateOf("") }
+                    Button(onClick = { count++ }) { Text("Increment") }
+                }
+
+                @Preview
+                @Composable
+                fun HomeScreenPreview() {
+                    HomeScreen()
+                }
+            """.trimIndent(),
+            "app/src/test/java/com/demo/ui/IgnoredTest.kt" to """
+                @Composable
+                fun TestOnlyScreen() {}
+            """.trimIndent()
+        )
+
+        val env = com.valdevra.sdk.templates.BuildEnvironmentCapabilities(
+            androidApiLevel = 36,
+            deviceModel = "Test Device",
+            availableRamMb = 4096L,
+            totalRamMb = 8192L,
+            cpuCores = 8,
+            thermalStatus = "Nominal",
+            localJdkAvailable = false,
+            localAndroidSdkAvailable = false,
+            localGradleAvailable = false,
+            recommendedBuildMode = "EXPORT_ZIP",
+            honestyNote = "Handheld host"
+        )
+        val report = com.valdevra.sdk.preview.ValdevraPreviewEngine.inspect(
+            projectId = "preview_proj",
+            files = sampleFiles,
+            env = env,
+            remoteBuildConfigured = false,
+            buildVerified = false,
+            installVerified = false
+        )
+
+        assertEquals(com.valdevra.sdk.preview.PreviewMode.COMPOSE_COMPONENT_PREVIEW, report.activeMode)
+        assertTrue(report.capabilities.first { it.mode == com.valdevra.sdk.preview.PreviewMode.COMPOSE_COMPONENT_PREVIEW }.available)
+        assertFalse(report.capabilities.first { it.mode == com.valdevra.sdk.preview.PreviewMode.FULL_RUNTIME_PREVIEW }.available)
+        assertFalse(report.capabilities.first { it.mode == com.valdevra.sdk.preview.PreviewMode.PHYSICAL_DEVICE_PREVIEW }.available)
+
+        assertEquals(2, report.targets.size)
+        assertEquals(1, report.previewAnnotatedCount)
+        assertEquals(1, report.screenCount)
+        val homeTarget = report.targets.first { it.composableName == "HomeScreen" }
+        assertTrue("Increment" in homeTarget.detectedActions)
+        assertTrue("count" in homeTarget.detectedStateFields)
+        assertTrue("query" in homeTarget.detectedStateFields)
+        assertFalse(report.targets.any { it.composableName == "TestOnlyScreen" })
+
+        val md = report.toMarkdown()
+        assertTrue(md.contains("`HomeScreenPreview`"))
+        assertTrue(md.contains("`HomeScreen`"))
+        assertFalse("Markdown must not leak raw \$t. interpolation", md.contains("\$t."))
+    }
+
+    @Test
+    fun releaseGate_sourceFingerprintInvalidatesStaleEvidence_andPersistsViaValdevra(): Unit = runBlocking {
+        val project = repository.createProject(
+            "ReleaseFpProj",
+            "Verify release evidence persistence and staleness detection",
+            com.example.core.common.FrameworkType.KOTLIN_COMPOSE
+        )
+        try {
+            storage.writeFile(project.id, "settings.gradle.kts", "rootProject.name = \"ReleaseFp\"", false)
+            storage.writeFile(
+                project.id,
+                "app/build.gradle.kts",
+                "android { defaultConfig { targetSdk = 36 } }",
+                false
+            )
+            storage.writeFile(
+                project.id,
+                "app/src/main/res/values/strings.xml",
+                "<resources><string name=\"app_name\">ReleaseFp</string></resources>",
+                false
+            )
+            storage.writeFile(
+                project.id,
+                "app/src/main/AndroidManifest.xml",
+                """
+                <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+                    <application android:label="@string/app_name" android:allowBackup="false">
+                        <activity android:name=".MainActivity" android:exported="true">
+                            <intent-filter>
+                                <action android:name="android.intent.action.MAIN" />
+                                <category android:name="android.intent.category.LAUNCHER" />
+                            </intent-filter>
+                        </activity>
+                    </application>
+                </manifest>
+                """.trimIndent(),
+                false
+            )
+            storage.writeFile(
+                project.id,
+                "app/src/main/java/com/demo/fp/MainActivity.kt",
+                "package com.demo.fp\nfun ok() = 1",
+                false
+            )
+
+            // 1. Freshly created project stays at GENERATED
+            val initial = valdevra.evaluateReleaseGate(project.id)
+            assertEquals(com.valdevra.sdk.testing.ReleaseGateStatus.GENERATED, initial.currentStatus)
+            assertFalse(initial.evidenceStale)
+            assertFalse(initial.hasRecordedEvidence)
+            assertTrue(initial.currentFingerprint.length == 16)
+
+            // 2. Recording build evidence stamps fingerprint and promotes to BUILD_VERIFIED
+            val stamped = valdevra.recordReleaseEvidence(
+                project.id,
+                com.valdevra.sdk.testing.ReleaseBuildEvidence(
+                    buildSucceeded = true,
+                    buildEnvironment = "Remote CI",
+                    buildLogSummary = "HTTP 200 build ok"
+                )
+            )
+            assertEquals(initial.currentFingerprint, stamped.sourceFingerprint)
+            val verified = valdevra.evaluateReleaseGate(project.id)
+            assertEquals(com.valdevra.sdk.testing.ReleaseGateStatus.BUILD_VERIFIED, verified.currentStatus)
+            assertFalse(verified.evidenceStale)
+            assertTrue(verified.hasRecordedEvidence)
+
+            // 3. Preview inspection automatically reflects verified build stage
+            val previewVerified = valdevra.inspectPreview(project.id)
+            assertTrue(com.valdevra.sdk.preview.PreviewWorkflowStage.BUILD in previewVerified.completedStages)
+
+            // 4. Editing a source file invalidates stale evidence and downgrades back to GENERATED
+            storage.writeFile(
+                project.id,
+                "app/src/main/java/com/demo/fp/MainActivity.kt",
+                "package com.demo.fp\nfun ok() = 2",
+                false
+            )
+            val stale = valdevra.evaluateReleaseGate(project.id)
+            assertEquals(com.valdevra.sdk.testing.ReleaseGateStatus.GENERATED, stale.currentStatus)
+            assertTrue(stale.evidenceStale)
+            assertTrue(stale.toMarkdown().contains("STALE"))
+            val previewStale = valdevra.inspectPreview(project.id)
+            assertFalse(com.valdevra.sdk.preview.PreviewWorkflowStage.BUILD in previewStale.completedStages)
+
+            // 5. Clearing evidence removes stale flag and resets cleanly
+            valdevra.clearReleaseEvidence(project.id)
+            val cleared = valdevra.evaluateReleaseGate(project.id)
+            assertEquals(com.valdevra.sdk.testing.ReleaseGateStatus.GENERATED, cleared.currentStatus)
+            assertFalse(cleared.evidenceStale)
+            assertFalse(cleared.hasRecordedEvidence)
+        } finally {
+            repository.deleteProject(project.id)
+        }
+    }
+
+    @Test
+    fun previewScreen_surfacesPreviewSdkWorkflowTargetsOnTabZero() {
+        val container = com.example.core.common.AppContainer(context)
+        val project = runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val p = repository.createProject(
+                "PreviewUiTargetsProj",
+                "Verify Preview SDK Workflow card renders on Tab 0",
+                com.example.core.common.FrameworkType.KOTLIN_COMPOSE
+            )
+            storage.writeFile(
+                p.id,
+                "app/src/main/java/com/demo/ui/ProfileScreen.kt",
+                """
+                package com.demo.ui
+                import androidx.compose.runtime.*
+                import androidx.compose.ui.tooling.preview.Preview
+                @Composable
+                fun ProfileScreen() {
+                    var editing by remember { mutableStateOf(false) }
+                }
+                @Preview
+                @Composable
+                fun ProfileScreenPreview() { ProfileScreen() }
+                """.trimIndent(),
+                false
+            )
+            p
+        }
+        try {
+            composeRule.setContent {
+                AppBuilderTheme {
+                    com.example.feature.preview.PreviewScreen(
+                        projectId = project.id,
+                        repository = repository,
+                        storage = storage,
+                        analyzer = com.example.core.storage.StaticAnalyzer(storage),
+                        blueprintParser = com.example.core.storage.ProjectBlueprintParser(storage),
+                        settingsPrefs = container.settingsPreferences,
+                        onBack = {}
+                    )
+                }
+            }
+            composeRule.waitUntil(timeoutMillis = 5_000) {
+                composeRule.onAllNodes(hasTestTag("preview_sdk_workflow_card"))
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("preview_sdk_workflow_card").performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithText("ProfileScreenPreview", substring = true).assertIsDisplayed()
+            composeRule.onNodeWithText("editing", substring = true).assertIsDisplayed()
+        } finally {
+            runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                repository.deleteProject(project.id)
+            }
+        }
+    }
+
+    @Test
+    fun synthesizer_generatesGradleWrapperAndCiWorkflow() {
+        val res = com.valdevra.sdk.codegen.ValdevraAndroidProjectSynthesizer.completeProjectSkeleton(
+            projectName = "CiReadyApp",
+            existingFiles = mapOf(
+                "app/src/main/java/com/demo/ci/MainScreen.kt" to "package com.demo.ci\n@Composable\nfun MainScreen() {}"
+            )
+        )
+        val wrapper = res.filesToWrite["gradle/wrapper/gradle-wrapper.properties"].orEmpty()
+        assertTrue("Expected gradle-wrapper.properties pinned to 8.11.1", wrapper.contains("gradle-8.11.1-bin.zip"))
+
+        val workflow = res.filesToWrite[".github/workflows/android-ci.yml"].orEmpty()
+        assertTrue("Expected least-privilege contents: read permission", workflow.contains("contents: read"))
+        assertTrue("Expected testDebugUnitTest step", workflow.contains("testDebugUnitTest"))
+        assertTrue("Expected assembleDebug step", workflow.contains("assembleDebug"))
+        assertTrue("Expected artifact upload step", workflow.contains("upload-artifact@v4"))
+
+        val manifest = res.filesToWrite["app/src/main/AndroidManifest.xml"].orEmpty()
+        assertTrue("Expected allowBackup=false default", manifest.contains("""android:allowBackup="false""""))
+        assertTrue("Expected usesCleartextTraffic=false default", manifest.contains("""android:usesCleartextTraffic="false""""))
+
+        val appGradle = res.filesToWrite["app/build.gradle.kts"].orEmpty()
+        assertTrue("Expected ui-tooling-preview dependency", appGradle.contains("ui-tooling-preview"))
+        assertTrue("Expected debug ui-tooling dependency", appGradle.contains("androidx.compose.ui:ui-tooling"))
+    }
+
+    @Test
+    fun securityAuditor_flagsHardcodedSigningPasswordsAndWebViewFileAccess() {
+        val badFiles = mapOf(
+            "app/build.gradle.kts" to """
+                signingConfigs {
+                    create("release") {
+                        storePassword = "my-secret-password"
+                        keyPassword = System.getenv("KEY_PASSWORD")
+                    }
+                }
+            """.trimIndent(),
+            "app/src/main/java/com/demo/WebHolder.kt" to """
+                settings.allowUniversalAccessFromFileURLs = true
+                settings.allowFileAccessFromFileURLs = false
+            """.trimIndent()
+        )
+        val report = com.valdevra.sdk.security.ValdevraSecurityAuditor.auditFiles(badFiles)
+        assertFalse(report.passed)
+        assertEquals(1, report.criticalCount)
+        assertEquals(1, report.highCount)
+        assertTrue(report.findings.any { it.id.startsWith("hardcoded_signing_password") && it.line == 3 })
+        assertFalse(report.findings.any { it.id.startsWith("hardcoded_signing_password") && it.line == 4 })
+        assertTrue(report.findings.any { it.id.startsWith("webview_file_access") && it.line == 1 })
+        assertFalse(report.findings.any { it.id.startsWith("webview_file_access") && it.line == 2 })
+    }
+
+    @Test
+    fun ecosystemSecurityTab_evaluateReleaseGate_showsStatusAndCopyButton() {
+        val project = runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val p = repository.createProject(
+                "EcoReleaseProj",
+                "Verify Release Gate UI in Ecosystem Security tab",
+                com.example.core.common.FrameworkType.KOTLIN_COMPOSE
+            )
+            storage.writeFile(p.id, "app/src/main/java/com/demo/Main.kt", "package com.demo\nfun ok() = 1", false)
+            p
+        }
+        try {
+            composeRule.setContent {
+                AppBuilderTheme {
+                    ValdevraEcosystemScreen(
+                        valdevra = valdevra,
+                        activeProjectId = project.id,
+                        usageMetricsFlow = emptyFlow(),
+                        remoteBuildUrlFlow = kotlinx.coroutines.flow.flowOf(""),
+                        onOpenScaffoldedProject = {},
+                        onBack = {}
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("eco_tab_security").performScrollTo().performClick()
+            composeRule.waitForIdle()
+            composeRule.onNodeWithTag("security_run_release_gate_button").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000) {
+                composeRule.onAllNodes(hasTestTag("security_copy_release_gate_button"))
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText("Release Gate: GENERATED (Generated)", substring = true).performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithTag("security_copy_release_gate_button").performScrollTo().assertIsDisplayed()
+        } finally {
+            runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                repository.deleteProject(project.id)
+            }
+        }
+    }
+
+    @Test
+    fun errorAnalyzer_classifiesFirebaseExportedSigningAndR8Failures() {
+        val firebaseDiag = com.valdevra.sdk.diagnostics.ValdevraErrorAnalyzer.analyze(
+            "java.lang.IllegalStateException: Default FirebaseApp is not initialized in this process com.demo"
+        )
+        assertEquals(1, firebaseDiag.size)
+        assertEquals(com.valdevra.sdk.diagnostics.ErrorCategory.RESOURCE_MANIFEST, firebaseDiag.first().category)
+        assertTrue(firebaseDiag.first().suggestedFix.contains("google-services.json"))
+
+        val exportedDiag = com.valdevra.sdk.diagnostics.ValdevraErrorAnalyzer.analyze(
+            "Apps targeting S+ (version 31 and above) must specify an explicit value for android:exported"
+        )
+        assertEquals(1, exportedDiag.size)
+        assertEquals(com.valdevra.sdk.diagnostics.ErrorCategory.RESOURCE_MANIFEST, exportedDiag.first().category)
+        assertTrue(exportedDiag.first().suggestedFix.contains("android:exported"))
+
+        val signingDiag = com.valdevra.sdk.diagnostics.ValdevraErrorAnalyzer.analyze(
+            "Task :app:validateSigningRelease FAILED — Keystore was tampered with, or password was incorrect"
+        )
+        assertEquals(1, signingDiag.size)
+        assertEquals(com.valdevra.sdk.diagnostics.ErrorCategory.PERMISSION_SECURITY, signingDiag.first().category)
+        assertTrue(signingDiag.first().suggestedFix.contains("keystore", ignoreCase = true))
+
+        val r8Diag = com.valdevra.sdk.diagnostics.ValdevraErrorAnalyzer.analyze(
+            "R8: Missing class com.example.OptionalDep (see app/build/outputs/mapping/release/missing_rules.txt)"
+        )
+        assertEquals(1, r8Diag.size)
+        assertEquals(com.valdevra.sdk.diagnostics.ErrorCategory.GRADLE_DEPENDENCY, r8Diag.first().category)
+        assertTrue(r8Diag.first().suggestedFix.contains("proguard-rules.pro"))
+    }
+
+    @Test
+    fun diagnosticsBundle_includesReleaseGateAndPreviewSdkReports(): Unit = runBlocking {
+        val project = repository.createProject(
+            "DiagBundleProj",
+            "Verify diagnostics bundle includes Release Gate and Preview SDK sections",
+            com.example.core.common.FrameworkType.KOTLIN_COMPOSE
+        )
+        try {
+            storage.writeFile(
+                project.id,
+                "app/src/main/java/com/demo/ui/HomeScreen.kt",
+                "package com.demo.ui\n@Composable\nfun HomeScreen() {}",
+                false
+            )
+            val bundle = valdevra.exportDiagnosticsBundleMarkdown(project.id)
+            assertTrue("Expected Release Gate report section", bundle.contains("# Valdevra Release Gate Report"))
+            assertTrue("Expected Preview SDK report section", bundle.contains("# Valdevra Preview SDK Report"))
+            assertTrue("Expected HomeScreen target in bundle", bundle.contains("`HomeScreen`"))
+        } finally {
+            repository.deleteProject(project.id)
+        }
+    }
+
+    @Test
+    fun releaseGate_flagsStaleTestSigningAndInstallEvidence() {
+        val baseFiles = mapOf(
+            "settings.gradle.kts" to "rootProject.name = \"StaleCheck\"",
+            "app/build.gradle.kts" to "android { defaultConfig { targetSdk = 36 } }",
+            "app/src/main/res/values/strings.xml" to "<resources><string name=\"app_name\">StaleCheck</string></resources>",
+            "app/src/main/AndroidManifest.xml" to """
+                <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+                    <application android:label="@string/app_name" android:allowBackup="false">
+                        <activity android:name=".MainActivity" android:exported="true">
+                            <intent-filter>
+                                <action android:name="android.intent.action.MAIN" />
+                                <category android:name="android.intent.category.LAUNCHER" />
+                            </intent-filter>
+                        </activity>
+                    </application>
+                </manifest>
+            """.trimIndent(),
+            "app/src/main/java/com/demo/MainActivity.kt" to "package com.demo\nfun main() = 1"
+        )
+        val fp = com.valdevra.sdk.testing.ValdevraReleaseGate.computeSourceFingerprint(baseFiles)
+        val editedFiles = baseFiles.toMutableMap().apply {
+            put("app/src/main/java/com/demo/MainActivity.kt", "package com.demo\nfun main() = 2")
+        }
+
+        val staleOnlyTestAndSign = com.valdevra.sdk.testing.ReleaseBuildEvidence(
+            buildSucceeded = false,
+            testsPassed = true,
+            signedArtifactVerified = true,
+            installVerified = true,
+            sourceFingerprint = fp
+        )
+        val report = com.valdevra.sdk.testing.ValdevraReleaseGate.evaluate(
+            projectId = "stale_test_proj",
+            projectName = "StaleCheck",
+            files = editedFiles,
+            evidence = staleOnlyTestAndSign
+        )
+        assertTrue("Expected stale flag when test/sign/install fingerprint mismatches", report.evidenceStale)
+        assertEquals(com.valdevra.sdk.testing.ReleaseGateStatus.GENERATED, report.currentStatus)
+        val testGate = report.gates.first { it.status == com.valdevra.sdk.testing.ReleaseGateStatus.TEST_VERIFIED }
+        assertTrue(testGate.blockers.any { it.contains("stale", ignoreCase = true) })
+        val releaseGate = report.gates.first { it.status == com.valdevra.sdk.testing.ReleaseGateStatus.RELEASE_READY }
+        assertTrue(releaseGate.blockers.any { it.contains("Signed artifact evidence is stale", ignoreCase = true) })
+        assertTrue(releaseGate.blockers.any { it.contains("Device install verification is stale", ignoreCase = true) })
+    }
+
+    @Test
+    fun previewScreen_releaseGateExpandsChecksAndRecordsExternalEvidence() {
+        val container = com.example.core.common.AppContainer(context)
+        val project = runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            val p = repository.createProject(
+                "PreviewRecordEvidenceProj",
+                "Verify Release Gate details toggle and Record Verification dialog",
+                com.example.core.common.FrameworkType.KOTLIN_COMPOSE
+            )
+            storage.writeFile(p.id, "settings.gradle.kts", "rootProject.name = \"RecEv\"", false)
+            storage.writeFile(p.id, "app/build.gradle.kts", "android { defaultConfig { targetSdk = 36 } }", false)
+            storage.writeFile(p.id, "app/src/main/res/values/strings.xml", "<resources><string name=\"app_name\">RecEv</string></resources>", false)
+            storage.writeFile(
+                p.id,
+                "app/src/main/AndroidManifest.xml",
+                """
+                <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+                    <application android:label="@string/app_name" android:allowBackup="false">
+                        <activity android:name=".MainActivity" android:exported="true">
+                            <intent-filter>
+                                <action android:name="android.intent.action.MAIN" />
+                                <category android:name="android.intent.category.LAUNCHER" />
+                            </intent-filter>
+                        </activity>
+                    </application>
+                </manifest>
+                """.trimIndent(),
+                false
+            )
+            storage.writeFile(p.id, "app/src/main/java/com/demo/MainActivity.kt", "package com.demo\nfun run() = 1", false)
+            p
+        }
+        try {
+            composeRule.setContent {
+                AppBuilderTheme {
+                    com.example.feature.preview.PreviewScreen(
+                        projectId = project.id,
+                        repository = repository,
+                        storage = storage,
+                        analyzer = container.staticAnalyzer,
+                        blueprintParser = container.projectBlueprintParser,
+                        settingsPrefs = container.settingsPreferences,
+                        hardwareMonitor = container.hardwareMonitor,
+                        embeddedInWorkspace = false,
+                        onBack = {}
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+            composeRule.onNodeWithText("Build & Checks").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000) {
+                composeRule.onAllNodes(hasTestTag("preview_release_gate_card"))
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithTag("preview_toggle_release_details_button").performScrollTo().performClick()
+            composeRule.onNodeWithTag("preview_release_gate_details").performScrollTo().assertIsDisplayed()
+            composeRule.onNodeWithText("Google Play Readiness", substring = true).assertExists()
+
+            composeRule.onNodeWithTag("preview_record_evidence_button").performScrollTo().performClick()
+            composeRule.onNodeWithTag("evidence_build_checkbox").performClick()
+            composeRule.onNodeWithTag("evidence_save_button").performClick()
+
+            composeRule.waitUntil(timeoutMillis = 5_000) {
+                runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                    val raw = storage.readInternalMeta(project.id, "release_evidence.json")
+                    raw.contains("\"buildSucceeded\":true")
+                }
+            }
+            composeRule.waitUntil(timeoutMillis = 5_000) {
+                composeRule.onAllNodes(androidx.compose.ui.test.hasText("BUILD_VERIFIED"))
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            composeRule.onNodeWithText("BUILD_VERIFIED").assertExists()
+        } finally {
+            runBlocking(kotlinx.coroutines.Dispatchers.IO) { repository.deleteProject(project.id) }
+        }
+    }
+
+    @Test
+    fun securityAuditor_detectsAwsKeyGroovySigningAndCleartextUrls_ignoringSafeUrls() {
+        val sampleFiles = mapOf(
+            "app/build.gradle" to """
+                android {
+                    signingConfigs {
+                        release {
+                            storePassword "my-hardcoded-pass"
+                            keyPassword System.getenv("KEY_PASS")
+                        }
+                    }
+                }
+            """.trimIndent(),
+            "app/src/main/java/com/demo/Config.kt" to """
+                // http://ignored-comment.example.org
+                const val AWS = "AKIA1234567890ABCDEF"
+                const val BAD_URL = "http://api.insecure-demo.org/v1"
+                const val LOCAL_URL = "http://10.0.2.2:8080/api"
+                const val SAFE_URL = "https://api.secure-demo.org/v1"
+            """.trimIndent(),
+            "app/src/main/AndroidManifest.xml" to """
+                <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+                    <application android:allowBackup="false" />
+                </manifest>
+            """.trimIndent()
+        )
+        val report = com.valdevra.sdk.security.ValdevraSecurityAuditor.auditFiles(sampleFiles)
+        assertFalse(report.passed)
+        assertTrue(report.findings.any { it.message.contains("AWS Access Key") })
+        assertTrue(report.findings.any { it.id.startsWith("hardcoded_signing_password") && it.line == 4 })
+        assertFalse(report.findings.any { it.id.startsWith("hardcoded_signing_password") && it.line == 5 })
+        val httpFindings = report.findings.filter { it.id.startsWith("cleartext_http_url") }
+        assertEquals("Only the non-comment, non-local, non-xmlns http:// URL should be flagged", 1, httpFindings.size)
+        assertEquals(3, httpFindings.first().line)
+    }
+
+    @Test
+    fun webhookRemoteBuildAdapter_refusesRedirectsWithoutLeakingToken() = runBlocking {
+        val redirectClient = okhttp3.OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
+            .addInterceptor { chain ->
+                okhttp3.Response.Builder()
+                    .request(chain.request())
+                    .protocol(okhttp3.Protocol.HTTP_1_1)
+                    .code(302)
+                    .message("Found")
+                    .header("Location", "http://downgraded.example.org/build")
+                    .body(okhttp3.ResponseBody.create(null, ""))
+                    .build()
+            }
+            .build()
+        val adapter = com.valdevra.sdk.ci.WebhookRemoteBuildAdapter(
+            endpointUrl = "https://ci.example.org/build",
+            bearerToken = "super-secret-token",
+            client = redirectClient
+        )
+        val result = adapter.triggerBuild(
+            com.valdevra.sdk.ci.RemoteBuildRequest(projectId = "p1", projectName = "Demo")
+        )
+        assertTrue("Expected redirect failure result", result is com.valdevra.sdk.core.ValdevraResult.Failure)
+        val fail = result as com.valdevra.sdk.core.ValdevraResult.Failure
+        assertEquals("REMOTE_BUILD_REDIRECT_302", fail.code)
+    }
 }
+
 

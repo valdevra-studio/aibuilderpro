@@ -446,10 +446,12 @@ object ValdevraZeroTokenAppGenerator {
             import androidx.compose.ui.platform.testTag
             import androidx.compose.ui.text.style.TextDecoration
             import androidx.compose.ui.text.style.TextOverflow
+            import androidx.compose.ui.tooling.preview.Preview
             import androidx.compose.ui.unit.dp
             import $pkg.ui.state.AppRecord
             import $pkg.ui.state.AppUiState
             import $pkg.ui.state.RecordFilter
+            import $pkg.ui.theme.AppTheme
 
             @OptIn(ExperimentalMaterial3Api::class)
             @Composable
@@ -609,6 +611,22 @@ object ValdevraZeroTokenAppGenerator {
                         dismissButton = {
                             TextButton(onClick = { showAddDialog = false }) { Text("Cancel") }
                         }
+                    )
+                }
+            }
+
+            @Preview(showBackground = true)
+            @Composable
+            private fun HomeScreenPreview() {
+                AppTheme {
+                    HomeScreen(
+                        state = AppUiState(),
+                        onSearchChange = {},
+                        onFilterChange = {},
+                        onAddRecord = { _, _, _ -> },
+                        onToggleRecord = {},
+                        onDeleteRecord = {},
+                        onOpenDetail = {}
                     )
                 }
             }

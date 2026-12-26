@@ -387,6 +387,11 @@ object ValdevraZeroTokenEngine {
 
         val afterGateBeforeChecklist = ValdevraQualityGate.evaluate(projectName, working)
         val secReport = ValdevraSecurityAuditor.auditFiles(working)
+        val releaseReport = com.valdevra.sdk.testing.ValdevraReleaseGate.evaluate(
+            projectId = projectName,
+            projectName = projectName,
+            files = working
+        )
 
         // Stage 7: Write RELEASE_CHECKLIST.md
         val analysis = ValdevraRequirementAnalyzer.analyze(projectName)
@@ -396,6 +401,10 @@ object ValdevraZeroTokenEngine {
             appendLine()
             appendLine("- **Engine:** Valdevra Zero-Tokens Pipeline (0 LLM tokens used)")
             appendLine("- **Architecture:** ${analysis.architectureTier.label}")
+            appendLine("- **Release Gate Status:** `${releaseReport.currentStatus.name}` (${releaseReport.currentStatus.label})")
+            if (releaseReport.currentFingerprint.isNotBlank()) {
+                appendLine("- **Source Fingerprint:** `${releaseReport.currentFingerprint}`")
+            }
             appendLine("- **Quality Gate:** ${afterGateBeforeChecklist.passedCount}/${afterGateBeforeChecklist.totalCount} (${if (afterGateBeforeChecklist.gatePassed) "PASSED" else "NEEDS_ATTENTION"})")
             appendLine("- **Security Audit:** ${if (secReport.passed) "PASSED" else "ISSUES FOUND"} (${secReport.findings.size} finding(s))")
             appendLine()
@@ -404,6 +413,12 @@ object ValdevraZeroTokenEngine {
                 val mark = if (c.passed) "x" else " "
                 appendLine("- [$mark] **${c.title}** — ${c.evidence}")
             }
+            appendLine()
+            appendLine("## Google Play Readiness")
+            releaseReport.playReadiness.forEach { item ->
+                val badge = if (item.passed) "x" else " "
+                appendLine("- [$badge] **${item.title}** — ${item.detail}")
+            }
             if (hardening.isNotEmpty()) {
                 appendLine()
                 appendLine("## Production Hardening Applied")
@@ -411,7 +426,7 @@ object ValdevraZeroTokenEngine {
             }
             appendLine()
             appendLine("## Before Publishing to Google Play")
-            appendLine("- [ ] Export ZIP and run `./gradlew testDebugUnitTest assembleRelease` in Android Studio or CI.")
+            appendLine("- [ ] Export ZIP or push to GitHub Actions (`.github/workflows/android-ci.yml`) and run `testDebugUnitTest assembleDebug` to advance to `BUILD_VERIFIED` / `TEST_VERIFIED`.")
             appendLine("- [ ] Configure release signing via your secure keystore or CI secrets (never commit keys).")
             appendLine("- [ ] Test on a real Android device across light/dark theme and large font sizes.")
         }.trim() + "\n"

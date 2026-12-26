@@ -149,7 +149,14 @@ class WebhookRemoteBuildAdapter(
         return withContext(Dispatchers.IO) {
             try {
                 client.newCall(httpRequest).execute().use { response ->
-                    val bodyText = response.body?.string().orEmpty()
+                    val bodyText = response.body?.string().orEmpty().take(4_000)
+                    if (response.code in 300..399) {
+                        return@withContext ValdevraResult.Failure(
+                            code = "REMOTE_BUILD_REDIRECT_${response.code}",
+                            message = "Refusing to follow redirect (HTTP ${response.code}) from remote build endpoint; configure the final https:// URL directly.",
+                            recoverable = true
+                        )
+                    }
                     if (!response.isSuccessful) {
                         return@withContext ValdevraResult.Failure(
                             code = "REMOTE_BUILD_HTTP_${response.code}",
@@ -192,6 +199,8 @@ class WebhookRemoteBuildAdapter(
         }
 
         private fun defaultHttpClient(): OkHttpClient = OkHttpClient.Builder()
+            .followRedirects(false)
+            .followSslRedirects(false)
             .connectTimeout(15, TimeUnit.SECONDS)
             .readTimeout(30, TimeUnit.SECONDS)
             .writeTimeout(30, TimeUnit.SECONDS)

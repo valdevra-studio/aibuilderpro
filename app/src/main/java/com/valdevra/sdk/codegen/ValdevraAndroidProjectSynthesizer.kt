@@ -237,6 +237,60 @@ object ValdevraAndroidProjectSynthesizer {
             """.trimIndent() + "\n"
         )
 
+        ensureFile(
+            "gradle/wrapper/gradle-wrapper.properties",
+            """
+            distributionBase=GRADLE_USER_HOME
+            distributionPath=wrapper/dists
+            distributionUrl=https\://services.gradle.org/distributions/gradle-8.11.1-bin.zip
+            networkTimeout=10000
+            validateDistributionUrl=true
+            zipStoreBase=GRADLE_USER_HOME
+            zipStorePath=wrapper/dists
+            """.trimIndent() + "\n"
+        )
+
+        ensureFile(
+            ".github/workflows/android-ci.yml",
+            """
+            name: Android CI
+            on:
+              push:
+                branches: [main, master]
+              pull_request:
+            permissions:
+              contents: read
+            jobs:
+              verify:
+                runs-on: ubuntu-latest
+                steps:
+                  - uses: actions/checkout@v4
+                  - name: Set up JDK 17
+                    uses: actions/setup-java@v4
+                    with:
+                      distribution: temurin
+                      java-version: '17'
+                  - name: Set up Gradle
+                    uses: gradle/actions/setup-gradle@v4
+                    with:
+                      gradle-version: '8.11.1'
+                  - name: Run unit tests & build debug APK
+                    run: gradle testDebugUnitTest assembleDebug --no-daemon
+                  - name: Upload debug APK
+                    if: success()
+                    uses: actions/upload-artifact@v4
+                    with:
+                      name: debug-apk
+                      path: app/build/outputs/apk/debug/*.apk
+                  - name: Upload test reports
+                    if: always()
+                    uses: actions/upload-artifact@v4
+                    with:
+                      name: unit-test-reports
+                      path: app/build/reports/tests/testDebugUnitTest/
+            """.trimIndent() + "\n"
+        )
+
         // 2. App module Gradle file (create or safely append missing inferred deps)
         val appGradlePath = "app/build.gradle.kts"
         val existingAppGradle = normalized[appGradlePath]
@@ -532,8 +586,10 @@ object ValdevraAndroidProjectSynthesizer {
         if (usesCompose) {
             lines.add("""    implementation(platform("androidx.compose:compose-bom:2025.04.01"))""")
             lines.add("""    implementation("androidx.compose.ui:ui")""")
+            lines.add("""    implementation("androidx.compose.ui:ui-tooling-preview")""")
             lines.add("""    implementation("androidx.compose.material3:material3")""")
             lines.add("""    implementation("androidx.activity:activity-compose:1.10.1")""")
+            lines.add("""    debugImplementation("androidx.compose.ui:ui-tooling")""")
         }
         matchedDeps.forEach { lines.add(it.gradleLine) }
         lines.add("""    testImplementation("junit:junit:4.13.2")""")
@@ -601,7 +657,8 @@ object ValdevraAndroidProjectSynthesizer {
         }
         if (permissions.isNotEmpty()) appendLine()
         appendLine("    <application")
-        appendLine("""        android:allowBackup="true"""")
+        appendLine("""        android:allowBackup="false"""")
+        appendLine("""        android:usesCleartextTraffic="false"""")
         appendLine("""        android:label="@string/app_name"""")
         appendLine("""        android:supportsRtl="true"""")
         appendLine("""        android:theme="@style/$themeName">""")

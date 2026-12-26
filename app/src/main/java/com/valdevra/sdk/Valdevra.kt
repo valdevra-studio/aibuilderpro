@@ -39,8 +39,13 @@ import com.valdevra.sdk.patch.PatchSnapshot
 import com.valdevra.sdk.patch.ValdevraSafePatchEngine
 import com.valdevra.sdk.session.ValdevraSessionManager
 import com.valdevra.sdk.session.ValdevraSessionStatus
+import com.valdevra.sdk.preview.PreviewInspectionReport
+import com.valdevra.sdk.preview.ValdevraPreviewEngine
 import com.valdevra.sdk.testing.QualityGateReport
+import com.valdevra.sdk.testing.ReleaseBuildEvidence
+import com.valdevra.sdk.testing.ReleaseGateReport
 import com.valdevra.sdk.testing.ValdevraQualityGate
+import com.valdevra.sdk.testing.ValdevraReleaseGate
 import com.valdevra.sdk.core.AgentDefinition
 import com.valdevra.sdk.core.AgentEvaluationReport
 import com.valdevra.sdk.core.AgentMemoryMode
@@ -89,6 +94,8 @@ import com.valdevra.sdk.workflow.WorkflowNode
 import com.valdevra.sdk.workflow.WorkflowNodeType
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
 import org.json.JSONObject
 
 data class AgentRunOutcome(
@@ -202,6 +209,140 @@ class Valdevra private constructor(
         return report
     }
 
+    private val releaseEvidenceJson = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    private suspend fun readWorkspaceFilesForEvaluation(projectId: String): Map<String, String> {
+        val ws = storage ?: return emptyMap()
+        return buildMap {
+            ws.listSourcePaths(projectId).take(160).forEach { rel ->
+                runCatching { ws.readFile(projectId, rel, maxChars = 40_000) }
+                    .getOrNull()
+                    ?.let { put(rel, it) }
+            }
+        }
+    }
+
+    /**
+     * Loads persisted external build/test/signing evidence for [projectId], if recorded.
+     */
+    suspend fun loadReleaseEvidence(projectId: String): ReleaseBuildEvidence {
+        val ws = storage ?: return ReleaseBuildEvidence()
+        val raw = runCatching { ws.readInternalMeta(projectId, "release_evidence.json") }.getOrDefault("")
+        if (raw.isBlank()) return ReleaseBuildEvidence()
+        return runCatching {
+            releaseEvidenceJson.decodeFromString<ReleaseBuildEvidence>(raw)
+        }.getOrDefault(ReleaseBuildEvidence())
+    }
+
+    /**
+     * Persists verifiable external build/test/signing evidence for [projectId], stamping
+     * the current workspace SHA-256 fingerprint so subsequent edits automatically mark it stale.
+     */
+    suspend fun recordReleaseEvidence(
+        projectId: String,
+        evidence: ReleaseBuildEvidence
+    ): ReleaseBuildEvidence {
+        val ws = storage
+        val stamped = evidence.copy(
+            sourceFingerprint = evidence.sourceFingerprint.ifBlank {
+                ValdevraReleaseGate.computeSourceFingerprint(readWorkspaceFilesForEvaluation(projectId))
+            },
+            recordedAtMs = if (evidence.recordedAtMs > 0L) evidence.recordedAtMs else System.currentTimeMillis()
+        )
+        if (ws != null) {
+            ws.writeInternalMeta(
+                projectId,
+                "release_evidence.json",
+                releaseEvidenceJson.encodeToString(stamped)
+            )
+        }
+        observability.record(
+            kind = TraceEventKind.EVALUATION,
+            title = "Release evidence recorded: $projectId",
+            detail = "build=${stamped.buildSucceeded} · tests=${stamped.testsPassed} · signed=${stamped.signedArtifactVerified} · fp=${stamped.sourceFingerprint}",
+            success = stamped.buildSucceeded
+        )
+        return stamped
+    }
+
+    /**
+     * Clears persisted release evidence so the project resets honestly to GENERATED.
+     */
+    suspend fun clearReleaseEvidence(projectId: String) {
+        storage?.writeInternalMeta(projectId, "release_evidence.json", "")
+        observability.record(
+            kind = TraceEventKind.EVALUATION,
+            title = "Release evidence cleared: $projectId",
+            detail = "Reset release lifecycle gate to GENERATED.",
+            success = true
+        )
+    }
+
+    /**
+     * Evaluates the four mandatory production release gates
+     * (GENERATED -> BUILD_VERIFIED -> TEST_VERIFIED -> RELEASE_READY) honestly.
+     * When [evidence] is null, any persisted evidence for [projectId] is loaded and checked
+     * against the current source fingerprint to catch stale builds.
+     */
+    suspend fun evaluateReleaseGate(
+        projectId: String,
+        evidence: ReleaseBuildEvidence? = null,
+        minTargetApi: Int = 35
+    ): ReleaseGateReport {
+        val projectName = repository?.getProject(projectId)?.name?.takeIf { it.isNotBlank() } ?: projectId
+        val fileContents = readWorkspaceFilesForEvaluation(projectId)
+        val effectiveEvidence = evidence ?: loadReleaseEvidence(projectId)
+        val report = ValdevraReleaseGate.evaluate(
+            projectId = projectId,
+            projectName = projectName,
+            files = fileContents,
+            evidence = effectiveEvidence,
+            minTargetApi = minTargetApi
+        )
+        observability.record(
+            kind = TraceEventKind.EVALUATION,
+            title = "Release gate: $projectName",
+            detail = "Status=${report.currentStatus.name} · QG=${report.qualityGate.passedCount}/${report.qualityGate.totalCount}${if (report.evidenceStale) " · STALE" else ""}",
+            success = report.isReleaseReady
+        )
+        return report
+    }
+
+    /**
+     * Inspects workspace Compose previews, screen targets, and honest runtime/device preview capabilities.
+     */
+    suspend fun inspectPreview(
+        projectId: String,
+        buildVerified: Boolean? = null,
+        installVerified: Boolean? = null
+    ): PreviewInspectionReport {
+        val fileContents = readWorkspaceFilesForEvaluation(projectId)
+        val effectiveBuildVerified: Boolean
+        val effectiveInstallVerified: Boolean
+        if (buildVerified == null || installVerified == null) {
+            val saved = loadReleaseEvidence(projectId)
+            val fp = ValdevraReleaseGate.computeSourceFingerprint(fileContents)
+            val fresh = saved.buildSucceeded && (saved.sourceFingerprint.isBlank() || saved.sourceFingerprint == fp)
+            effectiveBuildVerified = buildVerified ?: fresh
+            effectiveInstallVerified = installVerified ?: (fresh && saved.installVerified)
+        } else {
+            effectiveBuildVerified = buildVerified
+            effectiveInstallVerified = installVerified
+        }
+        val env = detectBuildEnvironment()
+        return ValdevraPreviewEngine.inspect(
+            projectId = projectId,
+            files = fileContents,
+            env = env,
+            remoteBuildConfigured = remoteBuildAdapter.isConfigured,
+            buildVerified = effectiveBuildVerified,
+            installVerified = effectiveInstallVerified
+        )
+    }
+
     /**
      * Generates a single secret-redacted Markdown diagnostics bundle combining SDK counts,
      * build environment capabilities, optional Quality Gate results, artifact manifest,
@@ -214,6 +355,16 @@ class Valdevra private constructor(
             runQualityGate(projectId).toMarkdown().trim()
         } else {
             "_No active workspace selected; quality gate skipped._"
+        }
+        val releaseSection = if (projectId != null && storage != null) {
+            evaluateReleaseGate(projectId).toMarkdown().trim()
+        } else {
+            "_No active workspace selected; release gate skipped._"
+        }
+        val previewSection = if (projectId != null && storage != null) {
+            inspectPreview(projectId).toMarkdown().trim()
+        } else {
+            "_No active workspace selected; preview inspection skipped._"
         }
         val raw = buildString {
             appendLine("# ${ValdevraSdkInfo.SDK_NAME} Diagnostics Bundle")
@@ -234,6 +385,10 @@ class Valdevra private constructor(
             appendLine(codegen.summaryMarkdown())
             appendLine()
             appendLine(qualitySection)
+            appendLine()
+            appendLine(releaseSection)
+            appendLine()
+            appendLine(previewSection)
             appendLine()
             appendLine(artifactRegistry.exportManifestMarkdown(projectId).trim())
             appendLine()

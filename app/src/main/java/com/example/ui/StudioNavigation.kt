@@ -22,14 +22,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.AccountTree
 import androidx.compose.material.icons.rounded.Api
-import androidx.compose.material.icons.rounded.AutoAwesomeMotion
 import androidx.compose.material.icons.rounded.Code
-import androidx.compose.material.icons.rounded.Extension
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.FolderCopy
 import androidx.compose.material.icons.rounded.PlayCircle
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.SmartToy
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.Icon
@@ -150,9 +147,6 @@ fun StudioNavHost(container: AppContainer) {
                 onOpenApi = { pid -> navigateToWorkspace(pid, WorkspaceToolTab.API) },
                 onOpenGit = { pid -> navigateToWorkspace(pid, WorkspaceToolTab.GIT) },
                 onOpenPreview = { pid -> navigateToWorkspace(pid, WorkspaceToolTab.PREVIEW) },
-                onOpenAgentBuilder = { navController.navigate(ValdevraAgentsRoute) },
-                onOpenWorkflowBuilder = { navController.navigate(ValdevraWorkflowsRoute) },
-                onOpenValdevraEcosystem = { navController.navigate(ValdevraEcosystemRoute) },
                 onOpenSettings = { navController.navigate(SettingsRoute) }
             )
         }
@@ -258,7 +252,7 @@ private data class HubToolItem(
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-private fun WorkspaceHubScreen(
+internal fun WorkspaceHubScreen(
     projectId: String?,
     projectName: String?,
     frameworkLabel: String?,
@@ -270,9 +264,6 @@ private fun WorkspaceHubScreen(
     onOpenApi: (String) -> Unit,
     onOpenGit: (String) -> Unit,
     onOpenPreview: (String) -> Unit,
-    onOpenAgentBuilder: () -> Unit,
-    onOpenWorkflowBuilder: () -> Unit,
-    onOpenValdevraEcosystem: () -> Unit,
     onOpenSettings: () -> Unit
 ) {
     val tools = listOf(
@@ -297,16 +288,7 @@ private fun WorkspaceHubScreen(
         HubToolItem("Git Control", "Branches, diffs & snapshots", Icons.Rounded.AccountTree, EmeraldSuccess, true) {
             it?.let(onOpenGit)
         },
-        HubToolItem("Agent Studio", "Build, version & evaluate Valdevra agents", Icons.Rounded.SmartToy, IndigoSpark, false) {
-            onOpenAgentBuilder()
-        },
-        HubToolItem("Workflow Studio", "24-node DAG designer & approval gates", Icons.Rounded.AutoAwesomeMotion, ElectricCyan, false) {
-            onOpenWorkflowBuilder()
-        },
-        HubToolItem("SDK Ecosystem", "Plugins, memory, security & templates", Icons.Rounded.Extension, EmeraldSuccess, false) {
-            onOpenValdevraEcosystem()
-        },
-        HubToolItem("Settings & SDK", "AI providers, Valdevra SDK & device profile", Icons.Rounded.Settings, AmberWarning, false) {
+        HubToolItem("Settings", "AI providers, preferences & device profile", Icons.Rounded.Settings, AmberWarning, false) {
             onOpenSettings()
         }
     )

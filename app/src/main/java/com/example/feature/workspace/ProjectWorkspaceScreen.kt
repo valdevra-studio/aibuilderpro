@@ -313,6 +313,7 @@ fun ProjectWorkspaceScreen(
                             analyzer = container.staticAnalyzer,
                             blueprintParser = container.projectBlueprintParser,
                             settingsPrefs = container.settingsPreferences,
+                            hardwareMonitor = container.hardwareMonitor,
                             embeddedInWorkspace = true,
                             onBack = { coordinator.activeTab = WorkspaceToolTab.EDITOR },
                             onOpenFileInEditor = { path, line -> coordinator.openFileInEditor(path, line) },

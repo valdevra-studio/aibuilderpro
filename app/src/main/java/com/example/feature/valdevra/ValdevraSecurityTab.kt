@@ -3,6 +3,8 @@ package com.example.feature.valdevra
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -57,8 +59,11 @@ import com.valdevra.sdk.security.SecurityAuditReport
 import com.valdevra.sdk.security.SecuritySeverity
 import com.valdevra.sdk.security.ValdevraSecurityAuditor
 import com.valdevra.sdk.testing.QualityGateReport
+import com.valdevra.sdk.testing.ReleaseGateReport
+import com.valdevra.sdk.testing.ReleaseGateStatus
 import kotlinx.coroutines.launch
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 internal fun ValdevraSecurityTab(
     valdevra: Valdevra,
@@ -70,6 +75,7 @@ internal fun ValdevraSecurityTab(
     var scanning by remember { mutableStateOf(false) }
     var auditReport by remember { mutableStateOf<SecurityAuditReport?>(null) }
     var qualityReport by remember { mutableStateOf<QualityGateReport?>(null) }
+    var releaseGateReport by remember { mutableStateOf<ReleaseGateReport?>(null) }
     var skeletonResult by remember { mutableStateOf<com.valdevra.sdk.codegen.SkeletonCompletionResult?>(null) }
     var repairResult by remember { mutableStateOf<com.valdevra.sdk.WorkspaceAutoRepairResult?>(null) }
 
@@ -199,6 +205,104 @@ internal fun ValdevraSecurityTab(
                             }
                         }
                     }
+                    OutlinedButton(
+                        onClick = {
+                            val pid = activeProjectId ?: return@OutlinedButton
+                            scanning = true
+                            scope.launch {
+                                val rep = valdevra.evaluateReleaseGate(pid)
+                                releaseGateReport = rep
+                                scanning = false
+                                onMessage("Release Gate: ${rep.currentStatus.name}${if (rep.evidenceStale) " (STALE)" else ""}")
+                            }
+                        },
+                        enabled = activeProjectId != null && !scanning,
+                        modifier = Modifier.fillMaxWidth().testTag("security_run_release_gate_button")
+                    ) {
+                        Text("Evaluate Release Gate")
+                    }
+                    releaseGateReport?.let { rg ->
+                        val rgColor = when (rg.currentStatus) {
+                            ReleaseGateStatus.RELEASE_READY -> EmeraldSuccess
+                            ReleaseGateStatus.TEST_VERIFIED -> ElectricCyan
+                            ReleaseGateStatus.BUILD_VERIFIED -> ElectricCyan
+                            ReleaseGateStatus.GENERATED -> AmberWarning
+                        }
+                        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                            Text(
+                                "Release Gate: ${rg.currentStatus.name} (${rg.currentStatus.label})" +
+                                    if (rg.evidenceStale) " · STALE" else "",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = if (rg.evidenceStale) AmberWarning else rgColor
+                            )
+                            FlowRow(
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                rg.gates.forEach { g ->
+                                    val chipColor = if (g.passed) EmeraldSuccess else MaterialTheme.colorScheme.onSurfaceVariant
+                                    Surface(
+                                        shape = MaterialTheme.shapes.extraSmall,
+                                        color = if (g.passed) EmeraldSuccess.copy(alpha = 0.14f) else MaterialTheme.colorScheme.surfaceContainerLow,
+                                        border = BorderStroke(1.dp, chipColor.copy(alpha = 0.35f))
+                                    ) {
+                                        Text(
+                                            text = "${if (g.passed) "✓" else "○"} ${g.status.label}",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = chipColor,
+                                            modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                        )
+                                    }
+                                }
+                            }
+                            if (rg.currentFingerprint.isNotBlank()) {
+                                Text(
+                                    "Source fingerprint: ${rg.currentFingerprint}" +
+                                        if (rg.evidenceStale) " (workspace modified since last verified build)" else "",
+                                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = FontFamily.Monospace),
+                                    color = if (rg.evidenceStale) AmberWarning else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            }
+                            Text(
+                                rg.environmentNote,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            val failedPlay = rg.playReadiness.filter { it.required && !it.passed }
+                            if (failedPlay.isNotEmpty()) {
+                                Text(
+                                    "Play blockers: ${failedPlay.joinToString { it.title }}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = RoseError
+                                )
+                            }
+                            OutlinedButton(
+                                onClick = {
+                                    clipboard.setText(AnnotatedString(valdevra.securityPolicy.redactSecrets(rg.toMarkdown())))
+                                    onMessage("Release Gate report copied to clipboard")
+                                },
+                                modifier = Modifier.fillMaxWidth().testTag("security_copy_release_gate_button")
+                            ) {
+                                Icon(Icons.Rounded.ContentCopy, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(Modifier.width(6.dp))
+                                Text("Copy Release Gate MD")
+                            }
+                            if (rg.hasRecordedEvidence && activeProjectId != null) {
+                                OutlinedButton(
+                                    onClick = {
+                                        scope.launch {
+                                            valdevra.clearReleaseEvidence(activeProjectId)
+                                            releaseGateReport = valdevra.evaluateReleaseGate(activeProjectId)
+                                            onMessage("Release evidence cleared. Gate reset to GENERATED.")
+                                        }
+                                    },
+                                    modifier = Modifier.fillMaxWidth().testTag("security_clear_release_evidence_button")
+                                ) {
+                                    Text("Reset Evidence")
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
@@ -226,6 +330,9 @@ internal fun ValdevraSecurityTab(
                             scope.launch {
                                 val res = valdevra.completeAndroidProjectSkeleton(pid)
                                 skeletonResult = res
+                                if (res.totalChanges > 0 && releaseGateReport != null) {
+                                    releaseGateReport = valdevra.evaluateReleaseGate(pid)
+                                }
                                 scanning = false
                                 onMessage(
                                     if (res.totalChanges == 0) "Android project skeleton is already complete."
@@ -247,6 +354,9 @@ internal fun ValdevraSecurityTab(
                             scope.launch {
                                 val res = valdevra.autoRepairWorkspace(pid)
                                 repairResult = res
+                                if (res.modifiedFileCount > 0 && releaseGateReport != null) {
+                                    releaseGateReport = valdevra.evaluateReleaseGate(pid)
+                                }
                                 scanning = false
                                 onMessage(
                                     if (res.modifiedFileCount == 0) "Scanned ${res.scannedFiles} file(s): no deterministic fixes needed."

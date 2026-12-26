@@ -69,6 +69,8 @@ object ProjectScaffolder {
             FrameworkCategory.ANDROID -> """
                 name: Android CI - $projectName
                 on: [push, pull_request]
+                permissions:
+                  contents: read
                 jobs:
                   build:
                     runs-on: ubuntu-latest
@@ -78,8 +80,8 @@ object ProjectScaffolder {
                         with:
                           distribution: 'temurin'
                           java-version: '21'
-                      - name: Build Debug APK
-                        run: ./gradlew assembleDebug
+                      - name: Run Unit Tests & Build Debug APK
+                        run: ./gradlew :app:testDebugUnitTest :app:assembleDebug
             """.trimIndent()
             FrameworkCategory.WEB_FRONTEND, FrameworkCategory.BACKEND -> """
                 name: CI - $projectName

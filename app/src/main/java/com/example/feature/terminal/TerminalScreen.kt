@@ -142,7 +142,7 @@ class TerminalSession(
 }
 
 private val quickCommands = listOf(
-    "help", "valdevra", "gate", "skeleton", "repair", "security", "lint", "quality", "diagnose", "plan", "git", "blueprint", "report", "continuous", "symbols", "ls"
+    "help", "valdevra", "gate", "release", "preview", "skeleton", "repair", "security", "lint", "quality", "diagnose", "plan", "git", "blueprint", "report", "continuous", "symbols", "ls"
 )
 
 private val sessionJson = Json { ignoreUnknownKeys = true }
@@ -432,6 +432,8 @@ private suspend fun runTerminalCommand(
             session.append("  format <path>       Format a workspace source file")
             session.append("  autofix             Apply deterministic quality fixes")
             session.append("  gate                Run Valdevra 7-check Quality Gate")
+            session.append("  release [clear]     Evaluate 4-stage Release Gate & Play checklist (or clear saved evidence)")
+            session.append("  preview             Inspect Compose preview targets & runtime modes")
             session.append("  skeleton            Synthesize missing Android Gradle/Manifest/Theme/Test files")
             session.append("  repair              Run zero-token auto-repair on workspace source files")
             session.append("  security            Run Valdevra security & Play-policy audit")
@@ -825,6 +827,89 @@ private suspend fun runTerminalCommand(
                     filePath = f.filePath,
                     lineNumber = f.line
                 )
+            }
+        }
+
+        "release" -> {
+            if (arg.equals("clear", ignoreCase = true)) {
+                if (valdevra != null) {
+                    valdevra.clearReleaseEvidence(projectId)
+                } else {
+                    storage.writeInternalMeta(projectId, "release_evidence.json", "")
+                }
+                session.append("Cleared recorded release evidence. Gate reset to GENERATED.", TerminalLineKind.INFO)
+                return
+            }
+            val report = if (valdevra != null) {
+                valdevra.evaluateReleaseGate(projectId)
+            } else {
+                val projectName = withContext(Dispatchers.IO) { repository.getProject(projectId)?.name ?: projectId }
+                val files = loadWorkspaceFilesMap(projectId, storage)
+                val rawEv = storage.readInternalMeta(projectId, "release_evidence.json")
+                val ev = if (rawEv.isNotBlank()) {
+                    runCatching { sessionJson.decodeFromString<com.valdevra.sdk.testing.ReleaseBuildEvidence>(rawEv) }
+                        .getOrDefault(com.valdevra.sdk.testing.ReleaseBuildEvidence())
+                } else {
+                    com.valdevra.sdk.testing.ReleaseBuildEvidence()
+                }
+                com.valdevra.sdk.testing.ValdevraReleaseGate.evaluate(projectId, projectName, files, ev)
+            }
+            session.append(
+                "Release Gate: ${report.currentStatus.name} (${report.currentStatus.label})" +
+                    if (report.currentFingerprint.isNotBlank()) " · fp=${report.currentFingerprint}" else "",
+                if (report.isReleaseReady) TerminalLineKind.SUCCESS else TerminalLineKind.WARNING
+            )
+            if (report.evidenceStale) {
+                session.append("  [STALE] Workspace files changed since the last verified build.", TerminalLineKind.WARNING)
+            }
+            report.gates.forEach { g ->
+                session.append(
+                    "  [${if (g.passed) "PASS" else "WAIT"}] ${g.status.name} — ${g.evidence}",
+                    if (g.passed) TerminalLineKind.SUCCESS else TerminalLineKind.INFO
+                )
+                g.blockers.take(2).forEach { b ->
+                    session.append("       ↳ $b", TerminalLineKind.WARNING)
+                }
+            }
+            val failedPlay = report.playReadiness.filter { !it.passed && it.required }
+            if (failedPlay.isNotEmpty()) {
+                session.append("Play blockers: ${failedPlay.joinToString { it.title }}", TerminalLineKind.ERROR)
+            } else {
+                session.append("Play readiness static checks: OK", TerminalLineKind.SUCCESS)
+            }
+        }
+
+        "preview" -> {
+            val report = if (valdevra != null) {
+                valdevra.inspectPreview(projectId)
+            } else {
+                val files = loadWorkspaceFilesMap(projectId, storage)
+                val env = com.valdevra.sdk.templates.ValdevraBuildEnvDetector.detect(
+                    com.example.core.common.DeviceHardwareStatus(
+                        availableRamMb = 0L,
+                        totalRamMb = 0L,
+                        isLowMemory = false,
+                        cpuCores = Runtime.getRuntime().availableProcessors().coerceAtLeast(1),
+                        thermalLevel = "Unknown",
+                        isThermalThrottled = false,
+                        batteryPercent = 100,
+                        isCharging = false,
+                        isOnline = true,
+                        recommendedProfile = com.example.core.common.ResourceProfile.BALANCED
+                    )
+                )
+                com.valdevra.sdk.preview.ValdevraPreviewEngine.inspect(projectId, files, env)
+            }
+            session.append("Preview SDK: ${report.activeMode.label} (${report.targets.size} target(s))", TerminalLineKind.INFO)
+            report.capabilities.forEach { c ->
+                session.append(
+                    "  [${if (c.available) "OK" else "EXT"}] ${c.mode.label} — ${c.statusLabel}",
+                    if (c.available) TerminalLineKind.SUCCESS else TerminalLineKind.INFO
+                )
+            }
+            report.targets.take(12).forEach { t ->
+                val tag = if (t.hasPreviewAnnotation) "@Preview" else "Screen"
+                session.append("  • ${t.composableName} [$tag] — ${t.filePath}:${t.line}", filePath = t.filePath, lineNumber = t.line)
             }
         }
 

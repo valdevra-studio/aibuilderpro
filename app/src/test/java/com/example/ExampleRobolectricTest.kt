@@ -62,6 +62,7 @@ import com.example.feature.settings.ProviderGuideCatalog
 import com.example.feature.settings.SettingsScreen
 import com.example.feature.workspace.ProjectWorkspaceScreen
 import com.example.feature.workspace.WorkspaceToolTab
+import com.example.ui.WorkspaceHubScreen
 import com.example.ui.theme.AppBuilderTheme
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
@@ -2347,5 +2348,64 @@ class ExampleRobolectricTest {
                 storage.deleteProjectWorkspace(targetId)
             }
         }
+    }
+
+    @Test
+    fun `workspace hub panel shows only user tools and hides sdk studios`() {
+        var openedSettings = false
+        composeTestRule.setContent {
+            AppBuilderTheme {
+                WorkspaceHubScreen(
+                    projectId = "proj_1",
+                    projectName = "Demo App",
+                    frameworkLabel = "Kotlin Compose",
+                    onBack = {},
+                    onOpenProjects = {},
+                    onOpenFiles = {},
+                    onOpenEditor = {},
+                    onOpenTerminal = {},
+                    onOpenApi = {},
+                    onOpenGit = {},
+                    onOpenPreview = {},
+                    onOpenSettings = { openedSettings = true }
+                )
+            }
+        }
+        composeTestRule.waitForIdle()
+
+        val grid = composeTestRule.onNode(androidx.compose.ui.test.hasScrollAction())
+        val expectedUserTags = listOf(
+            "hub_card_projects",
+            "hub_card_code_editor",
+            "hub_card_file_explorer",
+            "hub_card_live_preview",
+            "hub_card_terminal",
+            "hub_card_api_manager",
+            "hub_card_git_control",
+            "hub_card_settings"
+        )
+        expectedUserTags.forEach { tag ->
+            grid.performScrollToNode(hasTestTag(tag))
+            composeTestRule.onNodeWithTag(tag).assertIsDisplayed()
+        }
+
+        val removedSdkTags = listOf(
+            "hub_card_agent_studio",
+            "hub_card_workflow_studio",
+            "hub_card_sdk_ecosystem",
+            "hub_card_settings_sdk"
+        )
+        removedSdkTags.forEach { tag ->
+            composeTestRule.onNodeWithTag(tag).assertDoesNotExist()
+        }
+
+        composeTestRule.onNodeWithText("Agent Studio").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Workflow Studio").assertDoesNotExist()
+        composeTestRule.onNodeWithText("SDK Ecosystem").assertDoesNotExist()
+        composeTestRule.onNodeWithText("Settings & SDK").assertDoesNotExist()
+
+        grid.performScrollToNode(hasTestTag("hub_card_settings"))
+        composeTestRule.onNodeWithTag("hub_card_settings").performClick()
+        assertTrue(openedSettings)
     }
 }
