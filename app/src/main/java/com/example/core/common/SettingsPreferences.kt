@@ -13,9 +13,76 @@ import kotlinx.coroutines.flow.map
 
 private val Context.studioPrefsDataStore: DataStore<Preferences> by preferencesDataStore(name = "studio_settings")
 
+data class LiteRtSettings(
+    val backend: OfflineBackendType = OfflineBackendType.AUTO,
+    val contextLength: Int = 4096,
+    val maxOutputTokens: Int = 2048,
+    val topK: Int = 16,
+    val topP: Float = 0.90f,
+    val temperature: Float = 0.15f,
+    val seed: Int = 42,
+    val cpuThreads: Int = 0,
+    val activationType: OfflineActivationType = OfflineActivationType.AUTO,
+    val enableThinking: Boolean = false,
+    val thinkingBudget: Int = 256,
+    val prefillPrefaceOnInit: Boolean = true,
+    val speculativeDecoding: Boolean = false,
+    val responseFormatJson: Boolean = true,
+    val autoUnloadMinutes: Int = 5,
+    val autoLoadLastModel: Boolean = true,
+    val fastCodeMode: Boolean = true,
+    val stripReasoningTags: Boolean = true
+) {
+    companion object {
+        val BEST_AGENT_CODING = LiteRtSettings()
+        val ULTRA_FAST = LiteRtSettings(
+            backend = OfflineBackendType.AUTO,
+            contextLength = 2048,
+            maxOutputTokens = 1024,
+            topK = 8,
+            topP = 0.85f,
+            temperature = 0.10f,
+            seed = 42,
+            enableThinking = false,
+            prefillPrefaceOnInit = true,
+            autoUnloadMinutes = 3,
+            fastCodeMode = true
+        )
+        val DEEP_REASONING = LiteRtSettings(
+            backend = OfflineBackendType.AUTO,
+            contextLength = 8192,
+            maxOutputTokens = 4096,
+            topK = 24,
+            topP = 0.92f,
+            temperature = 0.25f,
+            seed = 42,
+            enableThinking = true,
+            thinkingBudget = 512,
+            prefillPrefaceOnInit = true,
+            autoUnloadMinutes = 10,
+            fastCodeMode = true
+        )
+        val LOW_RAM_SAFE = LiteRtSettings(
+            backend = OfflineBackendType.CPU,
+            contextLength = 2048,
+            maxOutputTokens = 1024,
+            topK = 12,
+            topP = 0.90f,
+            temperature = 0.15f,
+            seed = 42,
+            cpuThreads = 2,
+            activationType = OfflineActivationType.INT8,
+            enableThinking = false,
+            prefillPrefaceOnInit = false,
+            autoUnloadMinutes = 2,
+            fastCodeMode = true
+        )
+    }
+}
+
 data class StudioSettings(
-    val activeProviderId: String = AiProviderType.FIREBASE_GEMINI.id,
-    val activeModelId: String = AiProviderType.FIREBASE_GEMINI.defaultModel,
+    val activeProviderId: String = AiProviderType.LITERT_OFFLINE.id,
+    val activeModelId: String = AiProviderType.LITERT_OFFLINE.defaultModel,
     val resourceProfile: ResourceProfile = ResourceProfile.BALANCED,
     val themePreference: ThemePreference = ThemePreference.DARK,
     val autoFallbackEnabled: Boolean = true,
@@ -24,9 +91,9 @@ data class StudioSettings(
     val activeProjectId: String? = null,
     val activeOfflineModelPath: String? = null,
     val offlineUseGpu: Boolean = false,
-    val modelTemperature: Float = 0.4f,
-    val modelMaxTokens: Int = 4096,
-    val modelTopP: Float = 0.95f,
+    val modelTemperature: Float = DEFAULT_MODEL_TEMPERATURE,
+    val modelMaxTokens: Int = DEFAULT_MODEL_MAX_TOKENS,
+    val modelTopP: Float = DEFAULT_MODEL_TOP_P,
     val modelStreamingEnabled: Boolean = true,
     val modelThinkingEffort: ThinkingEffort = ThinkingEffort.LOW,
     val customSystemPrompt: String = "",
@@ -37,8 +104,15 @@ data class StudioSettings(
     val continuousMaxConcurrency: Int = 3,
     val continuousMaxRetries: Int = 3,
     val continuousTokenBudget: Long = 120_000L,
-    val dynamicFrameworkTemplatesEnabled: Boolean = true
-)
+    val dynamicFrameworkTemplatesEnabled: Boolean = true,
+    val liteRtSettings: LiteRtSettings = LiteRtSettings.BEST_AGENT_CODING
+) {
+    companion object {
+        const val DEFAULT_MODEL_TEMPERATURE = 0.2f
+        const val DEFAULT_MODEL_MAX_TOKENS = 8192
+        const val DEFAULT_MODEL_TOP_P = 0.90f
+    }
+}
 
 class SettingsPreferences(private val context: Context) {
 
@@ -67,15 +141,64 @@ class SettingsPreferences(private val context: Context) {
         val CONTINUOUS_MAX_RETRIES = stringPreferencesKey("continuous_max_retries")
         val CONTINUOUS_TOKEN_BUDGET = stringPreferencesKey("continuous_token_budget")
         val DYNAMIC_FRAMEWORK_TEMPLATES = booleanPreferencesKey("dynamic_framework_templates_enabled")
+
+        // Extended LiteRT-LM configuration keys
+        val OFFLINE_BACKEND = stringPreferencesKey("offline_backend")
+        val OFFLINE_CONTEXT_LENGTH = stringPreferencesKey("offline_context_length")
+        val OFFLINE_MAX_OUTPUT_TOKENS = stringPreferencesKey("offline_max_output_tokens")
+        val OFFLINE_TOP_K = stringPreferencesKey("offline_top_k")
+        val OFFLINE_TOP_P = stringPreferencesKey("offline_top_p")
+        val OFFLINE_TEMPERATURE = stringPreferencesKey("offline_temperature")
+        val OFFLINE_SEED = stringPreferencesKey("offline_seed")
+        val OFFLINE_CPU_THREADS = stringPreferencesKey("offline_cpu_threads")
+        val OFFLINE_ACTIVATION_TYPE = stringPreferencesKey("offline_activation_type")
+        val OFFLINE_ENABLE_THINKING = booleanPreferencesKey("offline_enable_thinking")
+        val OFFLINE_THINKING_BUDGET = stringPreferencesKey("offline_thinking_budget")
+        val OFFLINE_PREFILL_PREFACE = booleanPreferencesKey("offline_prefill_preface")
+        val OFFLINE_SPECULATIVE_DECODING = booleanPreferencesKey("offline_speculative_decoding")
+        val OFFLINE_RESPONSE_FORMAT_JSON = booleanPreferencesKey("offline_response_format_json")
+        val OFFLINE_AUTO_UNLOAD_MINUTES = stringPreferencesKey("offline_auto_unload_minutes")
+        val OFFLINE_AUTO_LOAD_LAST = booleanPreferencesKey("offline_auto_load_last")
+        val OFFLINE_FAST_CODE_MODE = booleanPreferencesKey("offline_fast_code_mode")
+        val OFFLINE_STRIP_REASONING = booleanPreferencesKey("offline_strip_reasoning")
     }
 
     val settings: Flow<StudioSettings> = context.studioPrefsDataStore.data.map { prefs ->
         val profileName = prefs[Keys.RESOURCE_PROFILE] ?: ResourceProfile.BALANCED.name
         val themeName = prefs[Keys.THEME_PREF] ?: ThemePreference.DARK.name
         val thinkingName = prefs[Keys.MODEL_THINKING_EFFORT] ?: ThinkingEffort.LOW.name
+        val offlineUseGpuSaved = prefs[Keys.OFFLINE_USE_GPU] ?: false
+        val backendName = prefs[Keys.OFFLINE_BACKEND]
+            ?: if (offlineUseGpuSaved) OfflineBackendType.GPU.name else OfflineBackendType.AUTO.name
+        val activationName = prefs[Keys.OFFLINE_ACTIVATION_TYPE] ?: OfflineActivationType.AUTO.name
+        val parsedBackend = runCatching { OfflineBackendType.valueOf(backendName) }
+            .getOrDefault(OfflineBackendType.AUTO)
+
+        val liteRt = LiteRtSettings(
+            backend = parsedBackend,
+            contextLength = prefs[Keys.OFFLINE_CONTEXT_LENGTH]?.toIntOrNull()?.coerceIn(1024, 32768) ?: 4096,
+            maxOutputTokens = prefs[Keys.OFFLINE_MAX_OUTPUT_TOKENS]?.toIntOrNull()?.coerceIn(256, 8192) ?: 2048,
+            topK = prefs[Keys.OFFLINE_TOP_K]?.toIntOrNull()?.coerceIn(1, 64) ?: 16,
+            topP = prefs[Keys.OFFLINE_TOP_P]?.toFloatOrNull()?.coerceIn(0.1f, 1.0f) ?: 0.90f,
+            temperature = prefs[Keys.OFFLINE_TEMPERATURE]?.toFloatOrNull()?.coerceIn(0f, 1.5f) ?: 0.15f,
+            seed = prefs[Keys.OFFLINE_SEED]?.toIntOrNull()?.coerceAtLeast(0) ?: 42,
+            cpuThreads = prefs[Keys.OFFLINE_CPU_THREADS]?.toIntOrNull()?.coerceIn(0, 12) ?: 0,
+            activationType = runCatching { OfflineActivationType.valueOf(activationName) }
+                .getOrDefault(OfflineActivationType.AUTO),
+            enableThinking = prefs[Keys.OFFLINE_ENABLE_THINKING] ?: false,
+            thinkingBudget = prefs[Keys.OFFLINE_THINKING_BUDGET]?.toIntOrNull()?.coerceIn(64, 2048) ?: 256,
+            prefillPrefaceOnInit = prefs[Keys.OFFLINE_PREFILL_PREFACE] ?: true,
+            speculativeDecoding = prefs[Keys.OFFLINE_SPECULATIVE_DECODING] ?: false,
+            responseFormatJson = prefs[Keys.OFFLINE_RESPONSE_FORMAT_JSON] ?: true,
+            autoUnloadMinutes = prefs[Keys.OFFLINE_AUTO_UNLOAD_MINUTES]?.toIntOrNull()?.coerceIn(0, 60) ?: 5,
+            autoLoadLastModel = prefs[Keys.OFFLINE_AUTO_LOAD_LAST] ?: true,
+            fastCodeMode = prefs[Keys.OFFLINE_FAST_CODE_MODE] ?: true,
+            stripReasoningTags = prefs[Keys.OFFLINE_STRIP_REASONING] ?: true
+        )
+
         StudioSettings(
-            activeProviderId = prefs[Keys.ACTIVE_PROVIDER] ?: AiProviderType.FIREBASE_GEMINI.id,
-            activeModelId = prefs[Keys.ACTIVE_MODEL] ?: AiProviderType.FIREBASE_GEMINI.defaultModel,
+            activeProviderId = prefs[Keys.ACTIVE_PROVIDER] ?: AiProviderType.LITERT_OFFLINE.id,
+            activeModelId = prefs[Keys.ACTIVE_MODEL] ?: AiProviderType.LITERT_OFFLINE.defaultModel,
             resourceProfile = runCatching { ResourceProfile.valueOf(profileName) }
                 .getOrDefault(ResourceProfile.BALANCED),
             themePreference = runCatching { ThemePreference.valueOf(themeName) }
@@ -85,10 +208,13 @@ class SettingsPreferences(private val context: Context) {
             remoteBuildServerUrl = prefs[Keys.REMOTE_BUILD_URL] ?: "",
             activeProjectId = prefs[Keys.ACTIVE_PROJECT_ID],
             activeOfflineModelPath = prefs[Keys.ACTIVE_OFFLINE_MODEL],
-            offlineUseGpu = prefs[Keys.OFFLINE_USE_GPU] ?: false,
-            modelTemperature = prefs[Keys.MODEL_TEMPERATURE]?.toFloatOrNull()?.coerceIn(0f, 2f) ?: 0.4f,
-            modelMaxTokens = prefs[Keys.MODEL_MAX_TOKENS]?.toIntOrNull()?.coerceIn(256, 65536) ?: 4096,
-            modelTopP = prefs[Keys.MODEL_TOP_P]?.toFloatOrNull()?.coerceIn(0.05f, 1f) ?: 0.95f,
+            offlineUseGpu = parsedBackend == OfflineBackendType.GPU || offlineUseGpuSaved,
+            modelTemperature = prefs[Keys.MODEL_TEMPERATURE]?.toFloatOrNull()?.coerceIn(0f, 2f)
+                ?: StudioSettings.DEFAULT_MODEL_TEMPERATURE,
+            modelMaxTokens = prefs[Keys.MODEL_MAX_TOKENS]?.toIntOrNull()?.coerceIn(256, 65536)
+                ?: StudioSettings.DEFAULT_MODEL_MAX_TOKENS,
+            modelTopP = prefs[Keys.MODEL_TOP_P]?.toFloatOrNull()?.coerceIn(0.05f, 1f)
+                ?: StudioSettings.DEFAULT_MODEL_TOP_P,
             modelStreamingEnabled = prefs[Keys.MODEL_STREAMING] ?: true,
             modelThinkingEffort = runCatching { ThinkingEffort.valueOf(thinkingName) }
                 .getOrDefault(ThinkingEffort.LOW),
@@ -100,7 +226,8 @@ class SettingsPreferences(private val context: Context) {
             continuousMaxConcurrency = prefs[Keys.CONTINUOUS_MAX_CONCURRENCY]?.toIntOrNull()?.coerceIn(1, 4) ?: 3,
             continuousMaxRetries = prefs[Keys.CONTINUOUS_MAX_RETRIES]?.toIntOrNull()?.coerceIn(1, 5) ?: 3,
             continuousTokenBudget = prefs[Keys.CONTINUOUS_TOKEN_BUDGET]?.toLongOrNull()?.coerceIn(10_000L, 500_000L) ?: 120_000L,
-            dynamicFrameworkTemplatesEnabled = prefs[Keys.DYNAMIC_FRAMEWORK_TEMPLATES] ?: true
+            dynamicFrameworkTemplatesEnabled = prefs[Keys.DYNAMIC_FRAMEWORK_TEMPLATES] ?: true,
+            liteRtSettings = liteRt
         )
     }
 
@@ -146,7 +273,38 @@ class SettingsPreferences(private val context: Context) {
     }
 
     suspend fun setOfflineUseGpu(useGpu: Boolean) {
-        context.studioPrefsDataStore.edit { it[Keys.OFFLINE_USE_GPU] = useGpu }
+        context.studioPrefsDataStore.edit {
+            it[Keys.OFFLINE_USE_GPU] = useGpu
+            it[Keys.OFFLINE_BACKEND] = if (useGpu) OfflineBackendType.GPU.name else OfflineBackendType.CPU.name
+        }
+    }
+
+    suspend fun saveLiteRtSettings(config: LiteRtSettings) {
+        context.studioPrefsDataStore.edit {
+            it[Keys.OFFLINE_BACKEND] = config.backend.name
+            it[Keys.OFFLINE_USE_GPU] = config.backend == OfflineBackendType.GPU
+            it[Keys.OFFLINE_CONTEXT_LENGTH] = config.contextLength.coerceIn(1024, 32768).toString()
+            it[Keys.OFFLINE_MAX_OUTPUT_TOKENS] = config.maxOutputTokens.coerceIn(256, 8192).toString()
+            it[Keys.OFFLINE_TOP_K] = config.topK.coerceIn(1, 64).toString()
+            it[Keys.OFFLINE_TOP_P] = config.topP.coerceIn(0.1f, 1.0f).toString()
+            it[Keys.OFFLINE_TEMPERATURE] = config.temperature.coerceIn(0f, 1.5f).toString()
+            it[Keys.OFFLINE_SEED] = config.seed.coerceAtLeast(0).toString()
+            it[Keys.OFFLINE_CPU_THREADS] = config.cpuThreads.coerceIn(0, 12).toString()
+            it[Keys.OFFLINE_ACTIVATION_TYPE] = config.activationType.name
+            it[Keys.OFFLINE_ENABLE_THINKING] = config.enableThinking
+            it[Keys.OFFLINE_THINKING_BUDGET] = config.thinkingBudget.coerceIn(64, 2048).toString()
+            it[Keys.OFFLINE_PREFILL_PREFACE] = config.prefillPrefaceOnInit
+            it[Keys.OFFLINE_SPECULATIVE_DECODING] = config.speculativeDecoding
+            it[Keys.OFFLINE_RESPONSE_FORMAT_JSON] = config.responseFormatJson
+            it[Keys.OFFLINE_AUTO_UNLOAD_MINUTES] = config.autoUnloadMinutes.coerceIn(0, 60).toString()
+            it[Keys.OFFLINE_AUTO_LOAD_LAST] = config.autoLoadLastModel
+            it[Keys.OFFLINE_FAST_CODE_MODE] = config.fastCodeMode
+            it[Keys.OFFLINE_STRIP_REASONING] = config.stripReasoningTags
+        }
+    }
+
+    suspend fun resetLiteRtSettings() {
+        saveLiteRtSettings(LiteRtSettings.BEST_AGENT_CODING)
     }
 
     suspend fun saveModelConfiguration(

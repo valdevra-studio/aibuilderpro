@@ -317,154 +317,21 @@ fun SettingsScreen(
                             settingsPrefs = settingsPrefs,
                             vault = vault,
                             aiEngine = aiEngine,
-                            snackbarHostState = snackbarHostState
+                            snackbarHostState = snackbarHostState,
+                            onOpenOfflineAi = { selectedSection = SettingsNavSection.OFFLINE_AI }
                         )
                     }
 
                     SettingsNavSection.OFFLINE_AI -> {
-                        LazyColumn(
-                            contentPadding = PaddingValues(14.dp),
-                            verticalArrangement = Arrangement.spacedBy(10.dp)
-                        ) {
-                            item {
-                                Surface(
-                                    shape = MaterialTheme.shapes.medium,
-                                    color = MaterialTheme.colorScheme.surfaceContainer,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                                ) {
-                                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Icon(Icons.Rounded.Memory, contentDescription = null, tint = ElectricCyan)
-                                            Spacer(Modifier.width(8.dp))
-                                            Text("LiteRT-LM On-Device Engine", style = MaterialTheme.typography.titleMedium)
-                                        }
-                                        Text(
-                                            text = "RAM: ${hwStatus.availableRamMb} MB free / ${hwStatus.totalRamMb} MB total · ${hwStatus.cpuCores} CPU cores · Thermal: ${hwStatus.thermalLevel}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = if (hwStatus.isLowMemory) RoseError else EmeraldSuccess
-                                        )
-                                        Text(
-                                            text = offlineState.statusMessage,
-                                            style = MaterialTheme.typography.bodySmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant
-                                        )
-                                        offlineState.error?.let { err ->
-                                            Text(err, style = MaterialTheme.typography.bodySmall, color = RoseError)
-                                        }
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Text("GPU Acceleration (OpenCL)", modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
-                                            Switch(
-                                                checked = settings.offlineUseGpu,
-                                                onCheckedChange = { scope.launch { settingsPrefs.setOfflineUseGpu(it) } }
-                                            )
-                                        }
-                                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                            OutlinedButton(onClick = { modelImportLauncher.launch(arrayOf("*/*")) }) {
-                                                Icon(Icons.Rounded.FileUpload, contentDescription = null, modifier = Modifier.size(16.dp))
-                                                Spacer(Modifier.width(4.dp))
-                                                Text("Import .litertlm")
-                                            }
-                                            if (offlineState.isLoaded) {
-                                                OutlinedButton(onClick = { scope.launch { offlineEngine.unloadModel() } }) {
-                                                    Text("Unload")
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            offlineState.downloadProgress?.let { pct ->
-                                item {
-                                    Surface(shape = MaterialTheme.shapes.medium, color = MaterialTheme.colorScheme.surfaceContainerHigh) {
-                                        Column(modifier = Modifier.padding(14.dp)) {
-                                            Text("Downloading ${offlineState.downloadingModelName} ($pct%)", style = MaterialTheme.typography.titleSmall)
-                                            Spacer(Modifier.height(6.dp))
-                                            LinearProgressIndicator(progress = { pct / 100f }, modifier = Modifier.fillMaxWidth())
-                                            TextButton(onClick = { offlineEngine.cancelDownload() }) { Text("Cancel Download") }
-                                        }
-                                    }
-                                }
-                            }
-
-                            item {
-                                Text("Recommended Open Models (litert-community)", style = MaterialTheme.typography.titleSmall)
-                            }
-                            items(offlineEngine.recommendedPresets, key = { it.id }) { preset ->
-                                Surface(
-                                    shape = MaterialTheme.shapes.medium,
-                                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
-                                ) {
-                                    Column(modifier = Modifier.padding(14.dp)) {
-                                        Text(preset.displayName, style = MaterialTheme.typography.titleSmall)
-                                        Text(
-                                            "${preset.quantization} · ${preset.sizeBytes / (1024 * 1024)} MB · Min RAM ${preset.minRamMb} MB",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = ElectricCyan
-                                        )
-                                        Text(preset.description, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                                        Spacer(Modifier.height(6.dp))
-                                        Button(
-                                            onClick = { scope.launch { offlineEngine.downloadPreset(preset) } },
-                                            enabled = offlineState.downloadProgress == null
-                                        ) {
-                                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                                            Spacer(Modifier.width(6.dp))
-                                            Text("Download Model")
-                                        }
-                                    }
-                                }
-                            }
-
-                            item {
-                                Text("Installed Local Models (${offlineState.installedModels.size})", style = MaterialTheme.typography.titleSmall)
-                            }
-                            items(offlineState.installedModels, key = { it.absolutePath }) { model ->
-                                val isLoaded = offlineState.loadedModelPath == model.absolutePath
-                                Surface(
-                                    shape = MaterialTheme.shapes.medium,
-                                    color = MaterialTheme.colorScheme.surfaceContainer,
-                                    border = if (isLoaded) BorderStroke(1.dp, EmeraldSuccess) else null
-                                ) {
-                                    Column(modifier = Modifier.padding(14.dp)) {
-                                        Row(verticalAlignment = Alignment.CenterVertically) {
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(model.name, style = MaterialTheme.typography.titleSmall)
-                                                Text(
-                                                    "${model.sizeBytes / (1024 * 1024)} MB · ${model.compatibilityNote}",
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = if (model.compatibleWithDevice) EmeraldSuccess else AmberWarning
-                                                )
-                                            }
-                                            IconButton(onClick = { scope.launch { offlineEngine.deleteModel(model.absolutePath) } }) {
-                                                Icon(Icons.Rounded.Delete, contentDescription = "Delete model", tint = RoseError)
-                                            }
-                                        }
-                                        Spacer(Modifier.height(6.dp))
-                                        Button(
-                                            onClick = {
-                                                scope.launch {
-                                                    offlineEngine.loadModel(
-                                                        modelPath = model.absolutePath,
-                                                        useGpu = settings.offlineUseGpu,
-                                                        profile = settings.resourceProfile
-                                                    ).onSuccess {
-                                                        settingsPrefs.setActiveProvider(AiProviderType.LITERT_OFFLINE, model.name)
-                                                        snackbarHostState.showSnackbar("Offline AI active with ${model.name}")
-                                                    }.onFailure { err ->
-                                                        snackbarHostState.showSnackbar(err.localizedMessage ?: "Load failed")
-                                                    }
-                                                }
-                                            },
-                                            enabled = model.compatibleWithDevice && !offlineState.isLoading
-                                        ) {
-                                            Text(if (isLoaded) "Loaded & Active" else "Load & Activate")
-                                        }
-                                    }
-                                }
-                            }
-                        }
+                        SettingsOfflineAiPane(
+                            settings = settings,
+                            offlineState = offlineState,
+                            hwStatus = hwStatus,
+                            offlineEngine = offlineEngine,
+                            settingsPrefs = settingsPrefs,
+                            snackbarHostState = snackbarHostState,
+                            onImportModelClick = { modelImportLauncher.launch(arrayOf("*/*")) }
+                        )
                     }
 
                     SettingsNavSection.DEVICE -> {

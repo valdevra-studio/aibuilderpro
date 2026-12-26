@@ -712,6 +712,12 @@ class ContinuousGenerationAcceptanceTest {
         val continuousCore = ContinuousGenerationCore(db, repo, storage, fakeAiEngine, builder, indexer, analyzer)
         val store = ViewModelStore()
         var createdProjId: String? = null
+        runBlocking {
+            container.settingsPreferences.setActiveProvider(
+                AiProviderType.FIREBASE_GEMINI,
+                AiProviderType.FIREBASE_GEMINI.defaultModel
+            )
+        }
 
         try {
             val viewModel = ViewModelProvider(
@@ -780,6 +786,12 @@ class ContinuousGenerationAcceptanceTest {
             composeTestRule.waitForIdle()
             composeTestRule.onNodeWithTag("copy_completion_report_btn").assertTextContains("Copied", substring = true)
         } finally {
+            runBlocking {
+                container.settingsPreferences.setActiveProvider(
+                    AiProviderType.LITERT_OFFLINE,
+                    AiProviderType.LITERT_OFFLINE.defaultModel
+                )
+            }
             store.clear()
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             hardwareMonitor.release()
@@ -833,6 +845,12 @@ class ContinuousGenerationAcceptanceTest {
         val continuousCore = ContinuousGenerationCore(db, repo, storage, fakeAiEngine, builder, indexer, analyzer)
         val store = ViewModelStore()
         var projId = ""
+        runBlocking {
+            container.settingsPreferences.setActiveProvider(
+                AiProviderType.FIREBASE_GEMINI,
+                AiProviderType.FIREBASE_GEMINI.defaultModel
+            )
+        }
 
         try {
             val proj = runBlocking(Dispatchers.IO) {
@@ -910,6 +928,12 @@ class ContinuousGenerationAcceptanceTest {
             assertEquals(CompletionClassification.FULLY_COMPLETED, completed.completionEvaluation?.classification)
             assertTrue(runBlocking { storage.readFile(proj.id, "app/utils.py") }.contains("slugify"))
         } finally {
+            runBlocking {
+                container.settingsPreferences.setActiveProvider(
+                    AiProviderType.LITERT_OFFLINE,
+                    AiProviderType.LITERT_OFFLINE.defaultModel
+                )
+            }
             store.clear()
             Shadows.shadowOf(Looper.getMainLooper()).idle()
             hardwareMonitor.release()

@@ -72,7 +72,7 @@ object ValdevraAndroidProjectSynthesizer {
         ),
         DependencyRule(
             id = "lifecycle-viewmodel",
-            markerRegex = Regex("""androidx\.lifecycle\.ViewModel|viewModelScope|collectAsStateWithLifecycle"""),
+            markerRegex = Regex("""androidx\.lifecycle\.ViewModel|androidx\.lifecycle\.viewmodel\.compose\.|viewModelScope|collectAsStateWithLifecycle|\bviewModel\s*[<(]"""),
             gradleLine = """    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.8.7")"""
         ),
         DependencyRule(
@@ -208,9 +208,10 @@ object ValdevraAndroidProjectSynthesizer {
             """.trimIndent() + "\n"
         )
 
-        ensureFile(
-            "build.gradle.kts",
-            buildString {
+        val rootGradlePath = "build.gradle.kts"
+        val existingRootGradle = normalized[rootGradlePath]
+        if (existingRootGradle.isNullOrBlank()) {
+            filesToWrite[rootGradlePath] = buildString {
                 appendLine("plugins {")
                 appendLine("""    id("com.android.application") version "8.9.1" apply false""")
                 appendLine("""    id("org.jetbrains.kotlin.android") version "2.1.20" apply false""")
@@ -225,7 +226,14 @@ object ValdevraAndroidProjectSynthesizer {
                 }
                 appendLine("}")
             }
-        )
+            if (existingRootGradle == null) added.add(rootGradlePath) else updated.add(rootGradlePath)
+        } else {
+            val patchedRoot = syncRootBuildGradlePlugins(existingRootGradle, usesCompose, matchedDeps)
+            if (patchedRoot != existingRootGradle) {
+                filesToWrite[rootGradlePath] = patchedRoot
+                updated.add(rootGradlePath)
+            }
+        }
 
         ensureFile(
             "gradle.properties",
@@ -302,7 +310,7 @@ object ValdevraAndroidProjectSynthesizer {
             )
             if (existingAppGradle == null) added.add(appGradlePath) else updated.add(appGradlePath)
         } else {
-            val patchedGradle = appendMissingDependencies(existingAppGradle, matchedDeps)
+            val patchedGradle = appendMissingDependencies(existingAppGradle, matchedDeps, usesCompose)
             if (patchedGradle != existingAppGradle) {
                 filesToWrite[appGradlePath] = patchedGradle
                 updated.add(appGradlePath)
@@ -597,17 +605,53 @@ object ValdevraAndroidProjectSynthesizer {
         appendLine("}")
     }
 
-    private fun appendMissingDependencies(
-        existingGradle: String,
+    private fun syncRootBuildGradlePlugins(
+        existingRootGradle: String,
+        usesCompose: Boolean,
         matchedDeps: List<DependencyRule>
     ): String {
+        val required = buildList {
+            if (usesCompose) add("org.jetbrains.kotlin.plugin.compose" to "2.1.20")
+            if (matchedDeps.any { it.requiresPlugin == "org.jetbrains.kotlin.plugin.serialization" }) {
+                add("org.jetbrains.kotlin.plugin.serialization" to "2.1.20")
+            }
+            if (matchedDeps.any { it.requiresPlugin == "com.google.devtools.ksp" }) {
+                add("com.google.devtools.ksp" to "2.1.20-1.0.32")
+            }
+        }.filter { (id, _) -> !existingRootGradle.contains(id) }
+        if (required.isEmpty()) return existingRootGradle
+
+        val pluginsMatch = Regex("""\bplugins\s*\{""").find(existingRootGradle) ?: return existingRootGradle
+        val openIdx = existingRootGradle.indexOf('{', pluginsMatch.range.first)
+        val closeIdx = findMatchingBrace(existingRootGradle, openIdx)
+        if (openIdx < 0 || closeIdx <= openIdx) return existingRootGradle
+
+        val before = existingRootGradle.substring(0, closeIdx).trimEnd()
+        val after = existingRootGradle.substring(closeIdx)
+        return buildString {
+            appendLine(before)
+            required.forEach { (id, ver) ->
+                appendLine("""    id("$id") version "$ver" apply false""")
+            }
+            append(after)
+        }
+    }
+
+    private fun appendMissingDependencies(
+        existingGradle: String,
+        matchedDeps: List<DependencyRule>,
+        usesCompose: Boolean
+    ): String {
         var working = existingGradle
-        val requiredPlugins = matchedDeps.mapNotNull { it.requiresPlugin }.distinct()
+        val requiredPlugins = buildList {
+            if (usesCompose) add("org.jetbrains.kotlin.plugin.compose")
+            addAll(matchedDeps.mapNotNull { it.requiresPlugin })
+        }.distinct()
         for (pluginId in requiredPlugins) {
             if (!working.contains(pluginId)) {
-                val pluginsIdx = working.indexOf("plugins")
-                val openIdx = if (pluginsIdx >= 0) working.indexOf('{', pluginsIdx) else -1
-                val closeIdx = if (openIdx >= 0) working.indexOf('}', openIdx) else -1
+                val pluginsMatch = Regex("""\bplugins\s*\{""").find(working)
+                val openIdx = if (pluginsMatch != null) working.indexOf('{', pluginsMatch.range.first) else -1
+                val closeIdx = if (openIdx >= 0) findMatchingBrace(working, openIdx) else -1
                 if (closeIdx > openIdx) {
                     val before = working.substring(0, closeIdx).trimEnd()
                     val after = working.substring(closeIdx)
@@ -616,21 +660,42 @@ object ValdevraAndroidProjectSynthesizer {
             }
         }
 
-        val depBlockIdx = working.indexOf("dependencies")
-        if (depBlockIdx < 0) return working
-        val openBraceIdx = working.indexOf('{', depBlockIdx)
-        val closeBraceIdx = working.lastIndexOf('}')
+        if (usesCompose && !Regex("""\bcompose\s*=\s*true\b""").containsMatchIn(working)) {
+            val buildFeaturesMatch = Regex("""\bbuildFeatures\s*\{""").find(working)
+            if (buildFeaturesMatch != null) {
+                val bfOpen = working.indexOf('{', buildFeaturesMatch.range.first)
+                val bfClose = findMatchingBrace(working, bfOpen)
+                if (bfClose > bfOpen) {
+                    val before = working.substring(0, bfClose).trimEnd()
+                    val after = working.substring(bfClose)
+                    working = "$before\n        compose = true\n    $after"
+                }
+            } else {
+                val androidMatch = Regex("""\bandroid\s*\{""").find(working)
+                val androidOpen = if (androidMatch != null) working.indexOf('{', androidMatch.range.first) else -1
+                val androidClose = if (androidOpen >= 0) findMatchingBrace(working, androidOpen) else -1
+                if (androidClose > androidOpen) {
+                    val before = working.substring(0, androidClose).trimEnd()
+                    val after = working.substring(androidClose)
+                    working = "$before\n\n    buildFeatures {\n        compose = true\n    }\n$after"
+                }
+            }
+        }
+
+        val depBlockMatch = Regex("""\bdependencies\s*\{""").find(working) ?: return working
+        val openBraceIdx = working.indexOf('{', depBlockMatch.range.first)
+        val closeBraceIdx = findMatchingBrace(working, openBraceIdx)
         if (openBraceIdx < 0 || closeBraceIdx <= openBraceIdx) return working
 
-        val existingLower = working.lowercase()
+        val depBlockBody = working.substring(openBraceIdx, closeBraceIdx + 1).lowercase()
         val missingLines = matchedDeps
             .filter { rule ->
                 val coord = rule.gradleLine.substringAfter('"').substringBefore('"')
                 val parts = coord.split(':')
                 val groupArtifact = if (parts.size >= 2) "${parts[0]}:${parts[1]}".lowercase() else coord.lowercase()
                 val artifact = parts.getOrNull(1)?.lowercase().orEmpty()
-                groupArtifact.isNotBlank() && groupArtifact !in existingLower &&
-                    !(artifact.length >= 6 && artifact in existingLower)
+                groupArtifact.isNotBlank() && groupArtifact !in depBlockBody &&
+                    !(artifact.length >= 6 && artifact in depBlockBody)
             }
             .map { it.gradleLine }
             .distinct()
@@ -643,6 +708,43 @@ object ValdevraAndroidProjectSynthesizer {
             missingLines.forEach { appendLine(it) }
             append(afterClose)
         }
+    }
+
+    private fun findMatchingBrace(source: String, openBraceIdx: Int): Int {
+        if (openBraceIdx < 0 || openBraceIdx >= source.length || source[openBraceIdx] != '{') return -1
+        var depth = 0
+        var inString = false
+        var inLineComment = false
+        var inBlockComment = false
+        var i = openBraceIdx
+        while (i < source.length) {
+            val ch = source[i]
+            val next = source.getOrNull(i + 1)
+            when {
+                inLineComment -> if (ch == '\n') inLineComment = false
+                inBlockComment -> if (ch == '*' && next == '/') {
+                    inBlockComment = false
+                    i++
+                }
+                inString -> if (ch == '\\') i++ else if (ch == '"') inString = false
+                ch == '/' && next == '/' -> {
+                    inLineComment = true
+                    i++
+                }
+                ch == '/' && next == '*' -> {
+                    inBlockComment = true
+                    i++
+                }
+                ch == '"' -> inString = true
+                ch == '{' -> depth++
+                ch == '}' -> {
+                    depth--
+                    if (depth == 0) return i
+                }
+            }
+            i++
+        }
+        return -1
     }
 
     private fun generateManifest(

@@ -71,12 +71,15 @@ class ContinuousGenerationController(
         protectedFilePaths: Set<String> = emptySet(),
         sessionId: String = "cgen_${UUID.randomUUID().toString().take(8)}"
     ): ContinuousGenerationSession {
+        val effectiveFramework = FrameworkType.coerceToAndroid(
+            preferredFramework ?: FrameworkType.inferFromPrompt(requirements)
+        )
         val initial = ContinuousGenerationSession(
             sessionId = sessionId,
             projectId = projectId,
             conversationId = conversationId,
             projectName = projectName,
-            frameworkId = (preferredFramework ?: FrameworkType.inferFromPrompt(requirements)).id,
+            frameworkId = effectiveFramework.id,
             state = ExecutionState.IDLE,
             originalRequirements = requirements,
             protectedFilePaths = protectedFilePaths,
@@ -84,7 +87,7 @@ class ContinuousGenerationController(
             limits = limits
         )
         _sessions.update { it + (sessionId to initial) }
-        launchLoopJob(initial, preferredFramework)
+        launchLoopJob(initial, effectiveFramework)
         return initial
     }
 

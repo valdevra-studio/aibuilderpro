@@ -117,9 +117,11 @@ class EngineGenerationWorkDelegate(
             repository.getProject(session.projectId)
         } else null
 
-        val inferredFramework = preferredFramework
-            ?: existingProject?.let { FrameworkType.fromId(it.frameworkId) }
-            ?: FrameworkType.inferFromPrompt(session.originalRequirements)
+        val inferredFramework = FrameworkType.coerceToAndroid(
+            preferredFramework
+                ?: existingProject?.let { FrameworkType.fromId(it.frameworkId) }
+                ?: FrameworkType.inferFromPrompt(session.originalRequirements)
+        )
 
         val existingPaths = if (existingProject != null) {
             storage.listSourcePaths(existingProject.id).toSet()
@@ -149,10 +151,12 @@ class EngineGenerationWorkDelegate(
         }.getOrDefault("")
 
         val prompt = buildString {
-            append("Analyze requirements and plan a complete modular software project.\n")
+            append("Analyze requirements and plan a complete modular NATIVE ANDROID application.\n")
+            append("Platform Policy: Generate a 100% NATIVE ANDROID project ONLY (${inferredFramework.displayName}). Never plan web/HTML/CSS/JS, React, Flutter, React Native, Python, Node, Go, Rust, or iOS projects.\n")
             append("Requirements:\n").append(session.originalRequirements).append("\n")
             if (preferredFramework != null) {
-                append("Required Framework: ${preferredFramework.id} (${preferredFramework.displayName}). Strictly use it.\n")
+                val targetFw = FrameworkType.coerceToAndroid(preferredFramework)
+                append("Required Framework: ${targetFw.id} (${targetFw.displayName}). Strictly use it.\n")
             }
             if (fastSpec != null) {
                 append("\n").append(fastSpec.compactSpecBlock).append("\n")
@@ -191,7 +195,7 @@ class EngineGenerationWorkDelegate(
             provider = provider,
             request = AiRequest(
                 prompt = prompt,
-                systemInstruction = "You are ArchitectAgent & PlannerAgent. Output strictly valid JSON with dependencies, cohesive files, tests, and README.md.",
+                systemInstruction = "You are ArchitectAgent & PlannerAgent for a native Android-only studio. Plan strictly native Android apps (Kotlin + Jetpack Compose by default). Output strictly valid JSON with dependencies, cohesive files, tests, and README.md.",
                 modelId = modelId,
                 jsonMode = true,
                 temperature = execProfile?.planTemperature ?: 0.15,
@@ -205,8 +209,9 @@ class EngineGenerationWorkDelegate(
 
         val fallbackName = existingProject?.name ?: session.projectName.ifBlank { "ContinuousApp" }
         val parsed = builderEngine.parseGenerationPlan(rawPlan, fallbackName, inferredFramework)
-        val effectivePlan = if (preferredFramework != null && parsed.framework != preferredFramework) {
-            parsed.copy(framework = preferredFramework)
+        val coercedTarget = FrameworkType.coerceToAndroid(preferredFramework ?: inferredFramework)
+        val effectivePlan = if (parsed.framework != coercedTarget) {
+            parsed.copy(framework = coercedTarget)
         } else parsed
         valdevra?.eventBus?.emit(
             type = LifecycleEventType.BUILD_STARTED,

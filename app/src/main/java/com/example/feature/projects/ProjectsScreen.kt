@@ -549,12 +549,11 @@ private fun CreateProjectDialog(
 ) {
     var name by remember { mutableStateOf("") }
     var desc by remember { mutableStateOf("") }
-    var selectedCategory by remember { mutableStateOf(FrameworkCategory.ANDROID) }
     var selectedFramework by remember { mutableStateOf(FrameworkType.KOTLIN_COMPOSE) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
-        title = { Text("Create Project Workspace") },
+        title = { Text("Create Android Project") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 OutlinedTextField(
@@ -571,25 +570,12 @@ private fun CreateProjectDialog(
                     maxLines = 2,
                     modifier = Modifier.fillMaxWidth()
                 )
-                Text("Category", style = MaterialTheme.typography.labelMedium)
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    FrameworkCategory.entries.forEach { cat ->
-                        InputChip(
-                            selected = cat == selectedCategory,
-                            onClick = {
-                                selectedCategory = cat
-                                selectedFramework = FrameworkType.entries.first { it.category == cat }
-                            },
-                            label = { Text(cat.label) }
-                        )
-                    }
-                }
-                Text("Framework", style = MaterialTheme.typography.labelMedium)
+                Text("Android Stack", style = MaterialTheme.typography.labelMedium)
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalArrangement = Arrangement.spacedBy(4.dp)
                 ) {
-                    FrameworkType.entries.filter { it.category == selectedCategory }.forEach { fw ->
+                    FrameworkType.androidOnlyFrameworks.forEach { fw ->
                         InputChip(
                             selected = fw == selectedFramework,
                             onClick = { selectedFramework = fw },

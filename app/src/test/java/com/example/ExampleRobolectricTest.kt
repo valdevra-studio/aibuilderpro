@@ -13,6 +13,7 @@ import androidx.compose.ui.test.onNodeWithText
 import androidx.compose.ui.test.performClick
 import androidx.compose.ui.test.hasTestTag
 import androidx.compose.ui.test.performScrollTo
+import androidx.compose.ui.test.performScrollToIndex
 import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.lifecycle.ViewModelProvider
@@ -640,8 +641,9 @@ class ExampleRobolectricTest {
 
         prefs.resetModelConfiguration()
         val reset = prefs.settings.first()
-        assertEquals(0.4f, reset.modelTemperature, 0.01f)
-        assertEquals(4096, reset.modelMaxTokens)
+        assertEquals(0.2f, reset.modelTemperature, 0.01f)
+        assertEquals(8192, reset.modelMaxTokens)
+        assertEquals(0.90f, reset.modelTopP, 0.01f)
         assertTrue(reset.modelStreamingEnabled)
         assertEquals(ThinkingEffort.LOW, reset.modelThinkingEffort)
         assertEquals("", reset.customSystemPrompt)
@@ -2200,7 +2202,7 @@ class ExampleRobolectricTest {
         var createdProjId: String? = null
 
         try {
-            // 1. Ambiguous prompt with explicit preferredFramework = PYTHON_FASTAPI
+            // 1. Ambiguous prompt with non-Android preferredFramework coerces strictly to native Android (KOTLIN_COMPOSE)
             val createResult = runBlocking(Dispatchers.IO) {
                 engine.runAutonomousCreate(
                     userPrompt = "Create a simple ledger service",
@@ -2220,7 +2222,7 @@ class ExampleRobolectricTest {
             assertTrue(createResult.isSuccess)
             val (createdProj, _) = createResult.getOrThrow()
             createdProjId = createdProj.id
-            assertEquals(FrameworkType.PYTHON_FASTAPI.id, createdProj.frameworkId)
+            assertEquals(FrameworkType.KOTLIN_COMPOSE.id, createdProj.frameworkId)
             val initialMain = runBlocking(Dispatchers.IO) { storage.readFile(createdProj.id, "app/main.py") }
             assertTrue(initialMain.contains("FastAPI"))
 
@@ -2251,7 +2253,7 @@ class ExampleRobolectricTest {
             assertFalse(pathsAfterMod.contains("app/legacy.py"))
             assertEquals(1, modProgress?.filesDeleted)
 
-            // 3. ChatScreen Target Stack selector chip updates ChatViewModel preferredFramework
+            // 3. ChatScreen Start Building hero and Target Android Stack selector are strictly Android-only
             val viewModel = ViewModelProvider(
                 store,
                 ChatViewModel.Factory(
@@ -2276,13 +2278,20 @@ class ExampleRobolectricTest {
                 }
             }
             composeTestRule.waitForIdle()
+            composeTestRule.onNode(androidx.compose.ui.test.hasScrollToNodeAction())
+                .performScrollToNode(androidx.compose.ui.test.hasText("E-Commerce Android App"))
+            composeTestRule.onNodeWithText("E-Commerce Android App").assertExists()
+            composeTestRule.onNodeWithText("SaaS Web Dashboard").assertDoesNotExist()
+            composeTestRule.onNodeWithText("FastAPI REST Backend").assertDoesNotExist()
+
             composeTestRule.onNodeWithTag("target_framework_chip").assertIsDisplayed().performClick()
             composeTestRule.waitForIdle()
-            composeTestRule.onNodeWithTag("framework_option_python_fastapi").performScrollTo().performClick()
+            composeTestRule.onNodeWithTag("framework_option_python_fastapi").assertDoesNotExist()
+            composeTestRule.onNodeWithTag("framework_option_android_java").performScrollTo().performClick()
             composeTestRule.waitForIdle()
 
-            assertEquals(FrameworkType.PYTHON_FASTAPI, viewModel.uiState.value.preferredFramework)
-            composeTestRule.onNodeWithText("Stack: Python + FastAPI").assertIsDisplayed()
+            assertEquals(FrameworkType.ANDROID_JAVA, viewModel.uiState.value.preferredFramework)
+            composeTestRule.onNodeWithText("Stack: Android").assertIsDisplayed()
 
             composeTestRule.onNodeWithTag("target_framework_chip").performClick()
             composeTestRule.waitForIdle()
@@ -2407,5 +2416,222 @@ class ExampleRobolectricTest {
         grid.performScrollToNode(hasTestTag("hub_card_settings"))
         composeTestRule.onNodeWithTag("hub_card_settings").performClick()
         assertTrue(openedSettings)
+    }
+
+    @Test
+    fun chatScreen_infiniteIdeaFeedLoadsMoreAndroidApiIdeas() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val db = Room.inMemoryDatabaseBuilder(context, AppDatabase::class.java)
+            .allowMainThreadQueries()
+            .build()
+        val storage = WorkspaceStorage(context)
+        val repo = StudioRepository(db, storage)
+        val container = com.example.core.common.AppContainer(context)
+        val hardwareMonitor = container.hardwareMonitor
+        val fakeIdeaAdapter = object : AiProviderAdapter {
+            override val providerType: AiProviderType = AiProviderType.FIREBASE_GEMINI
+            override suspend fun discoverModels(apiKey: String): Result<List<DiscoveredModel>> = Result.success(emptyList())
+            override fun streamGenerate(request: AiRequest, apiKey: String): Flow<AiStreamEvent> {
+                val json = """
+                    [
+                      {"title":"Trail Weather Guide","api":"Open-Meteo API","prompt":"Build a complete native Android trail weather app in Kotlin and Jetpack Compose using Open-Meteo API with Room offline trail logs."},
+                      {"title":"Book Shelf Companion","api":"Open Library API","prompt":"Build a complete native Android book shelf app in Kotlin and Jetpack Compose using Open Library API with Room reading progress."},
+                      {"title":"Recipe Deck","api":"TheMealDB API","prompt":"Build a complete native Android recipe planner app in Kotlin and Jetpack Compose using TheMealDB API with Room shopping list."},
+                      {"title":"Seismic Pulse","api":"USGS API","prompt":"Build a complete native Android earthquake monitor app in Kotlin and Jetpack Compose using USGS Earthquake API with WorkManager alerts."}
+                    ]
+                """.trimIndent()
+                return flowOf(
+                    AiStreamEvent.Delta(json),
+                    AiStreamEvent.Completed(json, 10, 40, "fake-idea-model", AiProviderType.FIREBASE_GEMINI)
+                )
+            }
+        }
+        val testAiEngine = UnifiedAiEngine(
+            firebaseAdapter = FirebaseGeminiAdapter(),
+            offlineEngine = container.liteRtOfflineEngine,
+            vault = container.keystoreVault,
+            hardwareMonitor = hardwareMonitor,
+            repository = repo,
+            settingsPrefs = container.settingsPreferences,
+            overrideAdapters = mapOf(AiProviderType.FIREBASE_GEMINI to fakeIdeaAdapter)
+        )
+        val testBuilder = AutonomousBuilderEngine(testAiEngine, repo, storage, container.projectIndexer, container.staticAnalyzer)
+        val store = ViewModelStore()
+        try {
+            val viewModel = ViewModelProvider(
+                store,
+                ChatViewModel.Factory(
+                    context = context,
+                    repository = repo,
+                    settingsPrefs = container.settingsPreferences,
+                    hardwareMonitor = hardwareMonitor,
+                    aiEngine = testAiEngine,
+                    builderEngine = testBuilder
+                )
+            )[ChatViewModel::class.java]
+
+            composeTestRule.setContent {
+                AppBuilderTheme {
+                    ChatScreen(
+                        viewModel = viewModel,
+                        onOpenWorkspaceHub = {},
+                        onOpenProjectFiles = {},
+                        onOpenCodeEditor = {},
+                        onOpenSettings = {}
+                    )
+                }
+            }
+            composeTestRule.waitForIdle()
+            assertEquals(4, viewModel.androidIdeas.value.size)
+
+            composeTestRule.onNodeWithTag("start_building_list")
+                .performScrollToIndex(6)
+            composeTestRule.waitForIdle()
+            if (viewModel.androidIdeas.value.size < 8 && !viewModel.isLoadingMoreIdeas.value) {
+                composeTestRule.onNodeWithTag("load_more_ideas_btn").performClick()
+            }
+
+            composeTestRule.waitUntil(timeoutMillis = 8_000) {
+                viewModel.androidIdeas.value.size >= 8 && !viewModel.isLoadingMoreIdeas.value
+            }
+            composeTestRule.waitForIdle()
+            assertEquals(8, viewModel.androidIdeas.value.size)
+            assertEquals(
+                8,
+                viewModel.androidIdeas.value.map { it.title.lowercase() }.toSet().size
+            )
+            composeTestRule.onNodeWithTag("start_building_list")
+                .performScrollToIndex(1)
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithText("8 Android + API ideas · Scroll for more").assertExists()
+        } finally {
+            store.clear()
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            hardwareMonitor.release()
+            db.close()
+        }
+    }
+
+    @Test
+    fun `liteRt offline engine exposes 12 curated models supports task files and recommends by RAM`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val container = AppContainer(context)
+        try {
+            val engine = container.liteRtOfflineEngine
+            val presets = engine.recommendedPresets
+            assertEquals(12, presets.size)
+            assertEquals(presets.size, presets.map { it.id }.toSet().size)
+            assertEquals(presets.size, presets.map { it.fileName.lowercase() }.toSet().size)
+            assertTrue(presets.all { engine.isSupportedModelFile(it.fileName) })
+            assertTrue(presets.all { it.downloadUrl.startsWith("https://") && it.repoUrl.startsWith("https://") })
+            assertTrue(engine.isSupportedModelFile("Gemma3-1B-IT_multi-prefill-seq_q4_ekv2048.task"))
+            assertTrue(engine.isSupportedModelFile("Qwen3-0.6B.litertlm"))
+            assertFalse(engine.isSupportedModelFile("weights.gguf"))
+
+            // Verify .task downloadUrl matches local .task file extension
+            val gemma1b = presets.first { it.id == "gemma_3_1b" }
+            assertTrue(gemma1b.fileName.endsWith(".task"))
+
+            assertEquals("gemma_3_270m", engine.recommendedPresetForDevice(1500L).id)
+            assertEquals("qwen3_0_6b", engine.recommendedPresetForDevice(2800L).id)
+            assertEquals("qwen2_5_1_5b", engine.recommendedPresetForDevice(4096L).id)
+            assertEquals("qwen3_1_7b", engine.recommendedPresetForDevice(8192L).id)
+            assertEquals("gemma_4_e2b", engine.recommendedPresetForDevice(12288L).id)
+        } finally {
+            container.hardwareMonitor.release()
+        }
+    }
+
+    @Test
+    fun `settings preferences defaults to offline litert and persists resets full liteRt settings`(): Unit = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val container = AppContainer(context)
+        try {
+            val prefs = container.settingsPreferences
+            val defaults = com.example.core.common.StudioSettings()
+            assertEquals(AiProviderType.LITERT_OFFLINE.id, defaults.activeProviderId)
+            assertEquals(com.example.core.common.LiteRtSettings.BEST_AGENT_CODING, defaults.liteRtSettings)
+            val initial = prefs.settings.first()
+            assertEquals(AiProviderType.LITERT_OFFLINE.id, initial.activeProviderId)
+            assertEquals(com.example.core.common.LiteRtSettings.BEST_AGENT_CODING, initial.liteRtSettings)
+
+            val custom = com.example.core.common.LiteRtSettings(
+                backend = com.example.core.common.OfflineBackendType.GPU,
+                contextLength = 8192,
+                maxOutputTokens = 4096,
+                topK = 32,
+                topP = 0.95f,
+                temperature = 0.35f,
+                seed = 7,
+                cpuThreads = 6,
+                activationType = com.example.core.common.OfflineActivationType.FLOAT16,
+                enableThinking = true,
+                thinkingBudget = 512,
+                prefillPrefaceOnInit = false,
+                speculativeDecoding = true,
+                responseFormatJson = false,
+                autoUnloadMinutes = 10,
+                autoLoadLastModel = false,
+                fastCodeMode = false,
+                stripReasoningTags = false
+            )
+            prefs.saveLiteRtSettings(custom)
+            val saved = prefs.settings.first().liteRtSettings
+            assertEquals(custom, saved)
+
+            prefs.resetLiteRtSettings()
+            val reset = prefs.settings.first().liteRtSettings
+            assertEquals(com.example.core.common.LiteRtSettings.BEST_AGENT_CODING, reset)
+        } finally {
+            container.hardwareMonitor.release()
+        }
+    }
+
+    @Test
+    fun `settings offline ai pane displays expanded models filter chips config card and download button`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val container = AppContainer(context)
+        try {
+            val snackbarHostState = androidx.compose.material3.SnackbarHostState()
+            composeTestRule.setContent {
+                AppBuilderTheme {
+                    com.example.feature.settings.SettingsOfflineAiPane(
+                        settings = com.example.core.common.StudioSettings(),
+                        offlineState = container.liteRtOfflineEngine.state.value,
+                        hwStatus = container.hardwareMonitor.snapshot(),
+                        offlineEngine = container.liteRtOfflineEngine,
+                        settingsPrefs = container.settingsPreferences,
+                        snackbarHostState = snackbarHostState,
+                        onImportModelClick = {}
+                    )
+                }
+            }
+            composeTestRule.waitForIdle()
+
+            composeTestRule.onNodeWithTag("settings_offline_ai_list")
+                .performScrollToNode(hasTestTag("litert_settings_config_card"))
+            composeTestRule.onNodeWithTag("litert_settings_config_card").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("litert_preset_best_coding").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("save_offline_config_button").assertExists()
+            composeTestRule.onNodeWithTag("reset_offline_config_button").assertExists()
+
+            composeTestRule.onNodeWithTag("settings_offline_ai_list")
+                .performScrollToNode(hasTestTag("offline_model_search_input"))
+            composeTestRule.onNodeWithTag("offline_model_search_input").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("offline_cat_coding").assertIsDisplayed()
+
+            composeTestRule.onNodeWithTag("settings_offline_ai_list")
+                .performScrollToNode(hasTestTag("offline_preset_card_qwen3_0_6b"))
+            composeTestRule.onNodeWithTag("download_btn_qwen3_0_6b").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("repo_btn_qwen3_0_6b").assertIsDisplayed()
+
+            composeTestRule.onNodeWithTag("offline_cat_coding").performClick()
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("settings_offline_ai_list")
+                .performScrollToNode(hasTestTag("offline_preset_card_qwen3_4b"))
+            composeTestRule.onNodeWithTag("download_btn_qwen3_4b").assertIsDisplayed()
+        } finally {
+            container.hardwareMonitor.release()
+        }
     }
 }

@@ -151,7 +151,9 @@ class FirebaseGeminiAdapter : AiProviderAdapter {
                     val delta = chunk.text
                     if (!delta.isNullOrEmpty()) {
                         buffer.append(delta)
-                        emit(AiStreamEvent.Delta(delta))
+                        val estTok = (buffer.length / 4).coerceAtLeast(1)
+                        val pct = estimateGenerationPercent(estTok, request.maxTokens, request.jsonMode, request.taskTag)
+                        emit(AiStreamEvent.Delta(delta, progressPercent = pct, estimatedTokens = estTok))
                     }
                     chunk.usageMetadata?.let { usage ->
                         if (usage.promptTokenCount > 0) {
@@ -169,7 +171,9 @@ class FirebaseGeminiAdapter : AiProviderAdapter {
                     val delta = chunk.text
                     if (!delta.isNullOrEmpty()) {
                         buffer.append(delta)
-                        emit(AiStreamEvent.Delta(delta))
+                        val estTok = (buffer.length / 4).coerceAtLeast(1)
+                        val pct = estimateGenerationPercent(estTok, request.maxTokens, request.jsonMode, request.taskTag)
+                        emit(AiStreamEvent.Delta(delta, progressPercent = pct, estimatedTokens = estTok))
                     }
                     chunk.usageMetadata?.let { usage ->
                         if (usage.promptTokenCount > 0) {

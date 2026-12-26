@@ -200,6 +200,17 @@ object ValdevraSecurityAuditor {
                 message = "Hardcoded cleartext http:// URL detected.",
                 remediation = "Use https:// for remote endpoints to protect data in transit."
             )
+        ),
+        Triple(
+            "Debuggable Release Manifest Flag",
+            Regex("""android:debuggable\s*=\s*"true"""", RegexOption.IGNORE_CASE),
+            SecurityFinding(
+                id = "manifest_debuggable",
+                severity = SecuritySeverity.CRITICAL,
+                category = "Release Integrity",
+                message = "AndroidManifest explicitly sets android:debuggable=\"true\".",
+                remediation = "Remove android:debuggable=\"true\" so release builds remain non-debuggable."
+            )
         )
     )
 
@@ -253,8 +264,10 @@ object ValdevraSecurityAuditor {
                     trimmedLine.startsWith("*") ||
                     trimmedLine.startsWith("<!--") ||
                     trimmedLine.startsWith("xmlns")
+                val isManifestFile = path.substringAfterLast('/').equals("AndroidManifest.xml", ignoreCase = true)
                 codeRiskRules.forEach { (_, regex, template) ->
                     if (template.id == "cleartext_http_url" && isCommentOrXmlNs) return@forEach
+                    if (template.id == "manifest_debuggable" && (!isManifestFile || isCommentOrXmlNs)) return@forEach
                     if (regex.containsMatchIn(lineText)) {
                         findings.add(
                             template.copy(

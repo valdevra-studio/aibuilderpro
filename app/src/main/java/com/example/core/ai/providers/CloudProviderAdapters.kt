@@ -4,6 +4,7 @@ import com.example.core.ai.AiProviderAdapter
 import com.example.core.ai.AiRequest
 import com.example.core.ai.AiStreamEvent
 import com.example.core.ai.DiscoveredModel
+import com.example.core.ai.estimateGenerationPercent
 import com.example.core.common.AiProviderType
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -175,7 +176,9 @@ class OpenAiCompatibleAdapter(
                                         .orEmpty()
                                     if (delta.isNotEmpty()) {
                                         buffer.append(delta)
-                                        emit(AiStreamEvent.Delta(delta))
+                                        val estTok = (buffer.length / 4).coerceAtLeast(1)
+                                        val pct = estimateGenerationPercent(estTok, request.maxTokens, request.jsonMode, request.taskTag)
+                                        emit(AiStreamEvent.Delta(delta, progressPercent = pct, estimatedTokens = estTok))
                                     }
                                 }
                             }
@@ -329,7 +332,9 @@ class AnthropicAdapter(
                                     val deltaText = obj.optJSONObject("delta")?.optString("text", "").orEmpty()
                                     if (deltaText.isNotEmpty()) {
                                         buffer.append(deltaText)
-                                        emit(AiStreamEvent.Delta(deltaText))
+                                        val estTok = (buffer.length / 4).coerceAtLeast(1)
+                                        val pct = estimateGenerationPercent(estTok, request.maxTokens, request.jsonMode, request.taskTag)
+                                        emit(AiStreamEvent.Delta(deltaText, progressPercent = pct, estimatedTokens = estTok))
                                     }
                                 }
                                 "message_delta" -> {
@@ -514,7 +519,9 @@ class GeminiApiKeyAdapter(
                                     val text = parts.getJSONObject(i).optString("text", "")
                                     if (text.isNotEmpty()) {
                                         buffer.append(text)
-                                        emit(AiStreamEvent.Delta(text))
+                                        val estTok = (buffer.length / 4).coerceAtLeast(1)
+                                        val pct = estimateGenerationPercent(estTok, request.maxTokens, request.jsonMode, request.taskTag)
+                                        emit(AiStreamEvent.Delta(text, progressPercent = pct, estimatedTokens = estTok))
                                     }
                                 }
                             }

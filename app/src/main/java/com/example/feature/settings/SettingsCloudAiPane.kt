@@ -106,7 +106,8 @@ fun SettingsCloudAiPane(
     settingsPrefs: SettingsPreferences,
     vault: KeystoreVault,
     aiEngine: UnifiedAiEngine,
-    snackbarHostState: SnackbarHostState
+    snackbarHostState: SnackbarHostState,
+    onOpenOfflineAi: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -250,6 +251,27 @@ fun SettingsCloudAiPane(
                             checked = settings.autoFallbackEnabled,
                             onCheckedChange = { scope.launch { settingsPrefs.setAutoFallback(it) } }
                         )
+                    }
+                    if (activeProvider.isOffline) {
+                        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.5f))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            Text(
+                                "Default offline mode active. Add any API key below to switch to cloud AI, or configure LiteRT-LM models.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = ElectricCyan,
+                                modifier = Modifier.weight(1f)
+                            )
+                            TextButton(
+                                onClick = onOpenOfflineAi,
+                                modifier = Modifier.testTag("open_offline_ai_from_cloud_btn")
+                            ) {
+                                Text("Models")
+                            }
+                        }
                     }
                 }
             }
@@ -649,7 +671,12 @@ fun SettingsCloudAiPane(
                             modifier = Modifier.testTag("model_temperature_slider")
                         )
                         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                            listOf(0.1f to "Precise 0.1", 0.4f to "Balanced 0.4", 0.9f to "Creative 0.9").forEach { (preset, label) ->
+                            listOf(
+                                0.1f to "Strict 0.1",
+                                0.2f to "Best Code 0.2",
+                                0.4f to "Balanced 0.4",
+                                0.9f to "Creative 0.9"
+                            ).forEach { (preset, label) ->
                                 FilterChip(
                                     selected = kotlin.math.abs(tempDraft - preset) < 0.05f,
                                     onClick = { tempDraft = preset },

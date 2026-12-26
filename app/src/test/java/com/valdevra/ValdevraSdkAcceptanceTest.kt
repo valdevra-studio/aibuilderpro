@@ -14,6 +14,7 @@ import androidx.compose.ui.test.performScrollToNode
 import androidx.compose.ui.test.performTextInput
 import androidx.room.Room
 import androidx.test.core.app.ApplicationProvider
+import okhttp3.ResponseBody.Companion.toResponseBody
 import com.example.core.common.DeviceHardwareStatus
 import com.example.core.common.ResourceProfile
 import com.example.core.database.AppDatabase
@@ -3718,20 +3719,23 @@ import androidx.compose.runtime.Composable
             storage.writeFile(p.id, "app/src/main/java/com/demo/MainActivity.kt", "package com.demo\nfun run() = 1", false)
             p
         }
+        val showPreview = androidx.compose.runtime.mutableStateOf(true)
         try {
             composeRule.setContent {
                 AppBuilderTheme {
-                    com.example.feature.preview.PreviewScreen(
-                        projectId = project.id,
-                        repository = repository,
-                        storage = storage,
-                        analyzer = container.staticAnalyzer,
-                        blueprintParser = container.projectBlueprintParser,
-                        settingsPrefs = container.settingsPreferences,
-                        hardwareMonitor = container.hardwareMonitor,
-                        embeddedInWorkspace = false,
-                        onBack = {}
-                    )
+                    if (showPreview.value) {
+                        com.example.feature.preview.PreviewScreen(
+                            projectId = project.id,
+                            repository = repository,
+                            storage = storage,
+                            analyzer = container.staticAnalyzer,
+                            blueprintParser = container.projectBlueprintParser,
+                            settingsPrefs = container.settingsPreferences,
+                            hardwareMonitor = container.hardwareMonitor,
+                            embeddedInWorkspace = false,
+                            onBack = {}
+                        )
+                    }
                 }
             }
             composeRule.waitForIdle()
@@ -3760,6 +3764,8 @@ import androidx.compose.runtime.Composable
             }
             composeRule.onNodeWithText("BUILD_VERIFIED").assertExists()
         } finally {
+            composeRule.runOnIdle { showPreview.value = false }
+            composeRule.waitForIdle()
             runBlocking(kotlinx.coroutines.Dispatchers.IO) { repository.deleteProject(project.id) }
         }
     }
@@ -3812,7 +3818,7 @@ import androidx.compose.runtime.Composable
                     .code(302)
                     .message("Found")
                     .header("Location", "http://downgraded.example.org/build")
-                    .body(okhttp3.ResponseBody.create(null, ""))
+                    .body("".toResponseBody(null))
                     .build()
             }
             .build()
@@ -3827,6 +3833,204 @@ import androidx.compose.runtime.Composable
         assertTrue("Expected redirect failure result", result is com.valdevra.sdk.core.ValdevraResult.Failure)
         val fail = result as com.valdevra.sdk.core.ValdevraResult.Failure
         assertEquals("REMOTE_BUILD_REDIRECT_302", fail.code)
+    }
+
+    @Test
+    fun synthesizer_balancedDependenciesBrace_rootPluginSync_composeEnabled_andViewModelDetection() {
+        val existingFiles = mapOf(
+            "build.gradle.kts" to """
+                plugins {
+                    id("com.android.application") version "8.9.1" apply false
+                    id("org.jetbrains.kotlin.android") version "2.1.20" apply false
+                }
+            """.trimIndent() + "\n",
+            "app/build.gradle.kts" to """
+                plugins {
+                    id("com.android.application")
+                    id("org.jetbrains.kotlin.android")
+                }
+
+                android {
+                    namespace = "com.example.syncdemo"
+                    compileSdk = 36
+                }
+
+                // Note: dependencies { } are configured below
+                dependencies {
+                    implementation("androidx.core:core-ktx:1.15.0")
+                }
+
+                tasks.register("verifyMarker") {
+                    doLast { println("ok") }
+                }
+            """.trimIndent() + "\n",
+            "app/src/main/java/com/example/syncdemo/MainActivity.kt" to """
+                package com.example.syncdemo
+
+                import androidx.activity.ComponentActivity
+                import androidx.activity.compose.setContent
+                import androidx.compose.material3.Text
+                import androidx.compose.runtime.Composable
+                import androidx.room.Entity
+                import androidx.room.PrimaryKey
+
+                @Entity
+                data class NoteEntity(@PrimaryKey val id: Int)
+
+                class MainActivity : ComponentActivity() {
+                    override fun onCreate(savedInstanceState: android.os.Bundle?) {
+                        super.onCreate(savedInstanceState)
+                        setContent {
+                            val vm: Any = viewModel()
+                            Greeting(vm.toString())
+                        }
+                    }
+                }
+
+                @Composable
+                fun Greeting(name: String) {
+                    Text(name)
+                }
+            """.trimIndent() + "\n"
+        )
+
+        val result = com.valdevra.sdk.codegen.ValdevraAndroidProjectSynthesizer.completeProjectSkeleton(
+            projectName = "SyncDemo",
+            existingFiles = existingFiles
+        )
+
+        val patchedRoot = result.filesToWrite["build.gradle.kts"] ?: ""
+        assertTrue(
+            "Root build.gradle.kts should gain compose plugin apply false",
+            patchedRoot.contains("""id("org.jetbrains.kotlin.plugin.compose")""")
+        )
+        assertTrue(
+            "Root build.gradle.kts should gain ksp plugin apply false for Room",
+            patchedRoot.contains("""id("com.google.devtools.ksp")""")
+        )
+
+        val patchedApp = result.filesToWrite["app/build.gradle.kts"] ?: ""
+        assertTrue(
+            "app/build.gradle.kts should enable compose plugin",
+            patchedApp.contains("""id("org.jetbrains.kotlin.plugin.compose")""")
+        )
+        assertTrue(
+            "app/build.gradle.kts should enable buildFeatures compose = true",
+            patchedApp.contains("compose = true")
+        )
+        assertTrue(
+            "lifecycle-viewmodel-compose should be inferred from viewModel() call",
+            result.inferredDependencies.contains("lifecycle-viewmodel")
+        )
+        val roomCompilerIdx = patchedApp.indexOf("""ksp("androidx.room:room-compiler:""")
+        val verifyTaskIdx = patchedApp.indexOf("""tasks.register("verifyMarker")""")
+        assertTrue("room-compiler should be added inside app/build.gradle.kts", roomCompilerIdx > 0)
+        assertTrue("verifyMarker task block must remain intact", verifyTaskIdx > 0)
+        assertTrue(
+            "room-compiler must be inserted inside dependencies { } before trailing tasks.register block",
+            roomCompilerIdx < verifyTaskIdx
+        )
+    }
+
+    @Test
+    fun zeroToken_roomApp_wiresRepositoryIntoViewModelAndMainActivity_withValidImports() {
+        val bundle = com.valdevra.sdk.codegen.ValdevraZeroTokenAppGenerator.generateFullApp(
+            appName = "HabitVault",
+            prompt = "Build an offline habit tracker app that saves records in a Room database"
+        )
+        val pkgDir = bundle.packageName.replace('.', '/')
+        val repoPath = "app/src/main/java/$pkgDir/data/local/AppRecordRepository.kt"
+        val statePath = "app/src/main/java/$pkgDir/ui/state/AppUiState.kt"
+        val activityPath = "app/src/main/java/$pkgDir/MainActivity.kt"
+
+        assertTrue("Room bundle should emit AppRecordRepository.kt", bundle.files.containsKey(repoPath))
+
+        val stateCode = bundle.files[statePath] ?: error("Missing $statePath")
+        assertTrue(
+            "AppViewModel should accept optional repository",
+            stateCode.contains("private val repository: AppRecordRepository? = null")
+        )
+        assertTrue(
+            "AppViewModel should expose ViewModelProvider factory",
+            stateCode.contains("fun factory(repository: AppRecordRepository)")
+        )
+
+        val activityCode = bundle.files[activityPath] ?: error("Missing $activityPath")
+        assertTrue(
+            "MainActivity should build Room database",
+            activityCode.contains("Room.databaseBuilder(")
+        )
+        assertTrue(
+            "MainActivity should wire AppViewModel.factory(recordRepository)",
+            activityCode.contains("AppViewModel.factory(recordRepository)")
+        )
+
+        listOf(statePath to stateCode, activityPath to activityCode).forEach { (path, code) ->
+            val lines = code.lines()
+            val lastImportLine = lines.indexOfLast { it.trimStart().startsWith("import ") }
+            val firstDeclLine = lines.indexOfFirst { line ->
+                val trimmed = line.trimStart()
+                trimmed.startsWith("class ") ||
+                    trimmed.startsWith("data class ") ||
+                    trimmed.startsWith("enum class ") ||
+                    trimmed.startsWith("sealed interface ")
+            }
+            assertTrue("$path should contain import lines", lastImportLine >= 0)
+            assertTrue("$path should contain type declarations", firstDeclLine >= 0)
+            assertTrue(
+                "All imports in $path must appear before first declaration (lastImport=$lastImportLine, firstDecl=$firstDeclLine)",
+                lastImportLine < firstDeclLine
+            )
+        }
+    }
+
+    @Test
+    fun securityAuditorAndReleaseGate_blockManifestDebuggableTrue() {
+        val baseBundle = com.valdevra.sdk.codegen.ValdevraZeroTokenAppGenerator.generateFullApp(
+            appName = "SafeNotes",
+            prompt = "Build a simple offline notes app"
+        )
+        val manifestPath = "app/src/main/AndroidManifest.xml"
+        val origManifest = baseBundle.files[manifestPath] ?: error("Missing $manifestPath")
+        val debuggableManifest = origManifest.replace(
+            "<application",
+            """<application android:debuggable="true""""
+        )
+        val debuggableFiles = baseBundle.files.toMutableMap().apply {
+            put(manifestPath, debuggableManifest)
+        }
+
+        val sec = com.valdevra.sdk.security.ValdevraSecurityAuditor.auditFiles(debuggableFiles)
+        assertFalse("Security audit must fail when android:debuggable=\"true\"", sec.passed)
+        assertTrue(
+            "Security audit must report manifest_debuggable CRITICAL finding",
+            sec.findings.any {
+                it.id.startsWith("manifest_debuggable") &&
+                    it.severity == com.valdevra.sdk.security.SecuritySeverity.CRITICAL
+            }
+        )
+
+        val fullEvidence = com.valdevra.sdk.testing.ReleaseBuildEvidence(
+            buildSucceeded = true,
+            buildEnvironment = "CI Linux",
+            testsPassed = true,
+            testSummary = "10/10 passed",
+            signedArtifactVerified = true,
+            artifactPath = "app-release.aab",
+            installVerified = true,
+            sourceFingerprint = com.valdevra.sdk.testing.ValdevraReleaseGate.computeSourceFingerprint(debuggableFiles),
+            recordedAtMs = System.currentTimeMillis()
+        )
+        val gate = com.valdevra.sdk.testing.ValdevraReleaseGate.evaluate(
+            projectId = "debuggable_proj",
+            projectName = "SafeNotes",
+            files = debuggableFiles,
+            evidence = fullEvidence
+        )
+        assertFalse("ReleaseGate must block RELEASE_READY when android:debuggable=\"true\"", gate.isReleaseReady)
+        val notDebuggableItem = gate.playReadiness.firstOrNull { it.id == "not_debuggable" }
+        assertNotNull("ReleaseGate checklist should include not_debuggable item", notDebuggableItem)
+        assertFalse("not_debuggable checklist item must fail", notDebuggableItem!!.passed)
     }
 }
 

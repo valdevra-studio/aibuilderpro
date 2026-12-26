@@ -127,21 +127,38 @@ private val starterTemplates = listOf(
         """.trimIndent()
     ),
     FileTemplateOption(
-        "FastAPI Router",
-        "app/routes/items.py",
+        "Room Entity & DAO",
+        "app/src/main/java/com/example/data/ItemEntity.kt",
         """
-        from fastapi import APIRouter
+        package com.example.data
 
-        router = APIRouter(prefix="/items", tags=["items"])
+        import androidx.room.Dao
+        import androidx.room.Entity
+        import androidx.room.Insert
+        import androidx.room.OnConflictStrategy
+        import androidx.room.PrimaryKey
+        import androidx.room.Query
+        import kotlinx.coroutines.flow.Flow
 
-        @router.get("/")
-        async def list_items():
-            return {"items": []}
+        @Entity(tableName = "items")
+        data class ItemEntity(
+            @PrimaryKey val id: String,
+            val title: String
+        )
+
+        @Dao
+        interface ItemDao {
+            @Query("SELECT * FROM items")
+            fun observeAll(): Flow<List<ItemEntity>>
+
+            @Insert(onConflict = OnConflictStrategy.REPLACE)
+            suspend fun upsert(item: ItemEntity)
+        }
         """.trimIndent()
     ),
     FileTemplateOption(
         "Kotlin ViewModel",
-        "src/viewmodel/MainViewModel.kt",
+        "app/src/main/java/com/example/viewmodel/MainViewModel.kt",
         """
         package com.example.viewmodel
 
@@ -163,49 +180,33 @@ private val starterTemplates = listOf(
         """.trimIndent()
     ),
     FileTemplateOption(
-        "Express Router",
-        "src/routes/items.js",
+        "AndroidManifest.xml",
+        "app/src/main/AndroidManifest.xml",
         """
-        const express = require("express");
-        const router = express.Router();
-
-        router.get("/", (req, res) => {
-          res.json({ items: [] });
-        });
-
-        module.exports = router;
+        <?xml version="1.0" encoding="utf-8"?>
+        <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+            <application
+                android:allowBackup="false"
+                android:label="@string/app_name">
+                <activity
+                    android:name=".MainActivity"
+                    android:exported="true">
+                    <intent-filter>
+                        <action android:name="android.intent.action.MAIN" />
+                        <category android:name="android.intent.category.LAUNCHER" />
+                    </intent-filter>
+                </activity>
+            </application>
+        </manifest>
         """.trimIndent()
     ),
     FileTemplateOption(
-        "React Component",
-        "src/components/Widget.tsx",
+        "strings.xml",
+        "app/src/main/res/values/strings.xml",
         """
-        import React from "react";
-
-        export function Widget({ title }: { title: string }) {
-          return (
-            <section className="card">
-              <h2>{title}</h2>
-            </section>
-          );
-        }
-        """.trimIndent()
-    ),
-    FileTemplateOption(
-        "HTML Page",
-        "public/page.html",
-        """
-        <!DOCTYPE html>
-        <html lang="en">
-        <head>
-          <meta charset="UTF-8" />
-          <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-          <title>Preview Page</title>
-        </head>
-        <body>
-          <main><h1>Hello Workspace</h1></main>
-        </body>
-        </html>
+        <resources>
+            <string name="app_name">MyAndroidApp</string>
+        </resources>
         """.trimIndent()
     ),
     FileTemplateOption(
@@ -215,9 +216,10 @@ private val starterTemplates = listOf(
         .env
         .gradle/
         build/
-        dist/
-        node_modules/
-        __pycache__/
+        app/build/
+        local.properties
+        *.keystore
+        *.jks
         *.log
         """.trimIndent()
     ),

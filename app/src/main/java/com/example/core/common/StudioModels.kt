@@ -46,6 +46,34 @@ enum class ThinkingEffort(val displayName: String) {
 }
 
 @Serializable
+enum class OfflineBackendType(val displayName: String, val shortHint: String) {
+    AUTO("Auto", "GPU on high-RAM nominal devices, else CPU"),
+    CPU("CPU", "Maximum compatibility across all Android devices"),
+    GPU("GPU (OpenCL)", "Faster token generation on supported GPUs"),
+    NPU("NPU", "Dedicated accelerator when supported by SoC")
+}
+
+@Serializable
+enum class OfflineActivationType(val displayName: String) {
+    AUTO("Auto"),
+    FLOAT16("FP16"),
+    FLOAT32("FP32"),
+    INT8("INT8"),
+    INT16("INT16")
+}
+
+@Serializable
+enum class OfflineModelCategory(val label: String) {
+    ALL("All"),
+    ULTRA_LITE("Ultra-Lite"),
+    FAST("Fast"),
+    CODING("Coding"),
+    REASONING("Reasoning"),
+    BALANCED("Balanced"),
+    FLAGSHIP("Flagship")
+}
+
+@Serializable
 enum class AiProviderType(
     val id: String,
     val displayName: String,
@@ -126,7 +154,7 @@ enum class AiProviderType(
 
     companion object {
         fun fromId(id: String): AiProviderType =
-            entries.firstOrNull { it.id == id } ?: FIREBASE_GEMINI
+            entries.firstOrNull { it.id == id } ?: LITERT_OFFLINE
 
         val cloudProviders: List<AiProviderType>
             get() = entries.filter { !it.isOffline }
@@ -365,38 +393,23 @@ enum class FrameworkType(
         packageManager = PackageManagerType.NONE
     );
 
+    val isNativeAndroid: Boolean
+        get() = this == KOTLIN_COMPOSE || this == ANDROID_JAVA
+
     companion object {
+        val androidOnlyFrameworks: List<FrameworkType>
+            get() = listOf(KOTLIN_COMPOSE, ANDROID_JAVA)
+
         fun fromId(id: String): FrameworkType =
             entries.firstOrNull { it.id == id } ?: KOTLIN_COMPOSE
+
+        fun coerceToAndroid(framework: FrameworkType?): FrameworkType =
+            framework?.takeIf { it.isNativeAndroid } ?: KOTLIN_COMPOSE
 
         fun inferFromPrompt(prompt: String): FrameworkType {
             val lower = prompt.lowercase()
             return when {
-                "next.js" in lower || "nextjs" in lower -> NEXTJS
-                "nuxt" in lower -> NUXT
-                "solidjs" in lower || "solid.js" in lower -> SOLIDJS
-                "astro" in lower -> ASTRO
-                "react native" in lower -> REACT_NATIVE
-                "flutter" in lower || "dart" in lower -> FLUTTER
-                "react" in lower -> REACT
-                "vue" in lower -> VUE
-                "svelte" in lower || "sveltekit" in lower -> SVELTE
-                "angular" in lower -> ANGULAR
-                "html" in lower || "landing page" in lower || "website" in lower || "web app" in lower -> VANILLA_WEB
-                "fastapi" in lower -> PYTHON_FASTAPI
-                "django" in lower -> DJANGO
-                "flask" in lower -> FLASK
-                "fastify" in lower -> FASTIFY
-                "express" in lower || "node" in lower -> NODE_EXPRESS
-                "nestjs" in lower -> NESTJS
-                "laravel" in lower || "php" in lower -> PHP_LARAVEL
-                "rust" in lower || "cargo" in lower -> RUST
-                "golang" in lower || "go api" in lower || "gin" in lower -> GO
-                "unity" in lower -> UNITY
-                "godot" in lower -> GODOT
-                "c#" in lower || "csharp" in lower || ".net" in lower || "dotnet" in lower -> CSHARP_DOTNET
-                "c++" in lower || "cpp" in lower -> CPP
-                "swift" in lower || "swiftui" in lower -> SWIFT
+                ("android views" in lower || "xml layout" in lower || "xml views" in lower) -> ANDROID_JAVA
                 "java" in lower && "javascript" !in lower -> ANDROID_JAVA
                 else -> KOTLIN_COMPOSE
             }

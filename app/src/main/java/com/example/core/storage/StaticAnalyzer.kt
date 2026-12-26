@@ -35,6 +35,7 @@ class StaticAnalyzer(private val storage: WorkspaceStorage) {
     suspend fun analyzeProject(projectId: String): List<BuildDiagnostic> =
         withContext(Dispatchers.IO) {
             val root = storage.getProjectDir(projectId)
+            if (!root.isDirectory) return@withContext emptyList()
             val ignorePatterns = storage.readGitIgnorePatterns(projectId)
             val diagnostics = mutableListOf<BuildDiagnostic>()
 

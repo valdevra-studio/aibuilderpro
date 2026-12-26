@@ -162,21 +162,42 @@ fun ContinuousExecutionPanel(
                         overflow = TextOverflow.Ellipsis
                     )
                 }
-                Surface(
-                    shape = RoundedCornerShape(6.dp),
-                    color = stateColor.copy(alpha = 0.16f)
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    Text(
-                        text = session.state.name,
-                        style = MaterialTheme.typography.labelSmall.copy(
-                            fontFamily = JetBrainsMonoFontFamily,
-                            fontWeight = FontWeight.SemiBold
-                        ),
-                        color = stateColor,
-                        modifier = Modifier
-                            .padding(horizontal = 8.dp, vertical = 4.dp)
-                            .testTag("continuous_state_badge")
-                    )
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = stateColor.copy(alpha = 0.14f)
+                    ) {
+                        Text(
+                            text = "${session.progressPercent.coerceIn(0, 100)}%",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontWeight = FontWeight.Bold
+                            ),
+                            color = stateColor,
+                            modifier = Modifier
+                                .padding(horizontal = 7.dp, vertical = 4.dp)
+                                .testTag("continuous_progress_percent_badge")
+                        )
+                    }
+                    Surface(
+                        shape = RoundedCornerShape(6.dp),
+                        color = stateColor.copy(alpha = 0.16f)
+                    ) {
+                        Text(
+                            text = session.state.name,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontWeight = FontWeight.SemiBold
+                            ),
+                            color = stateColor,
+                            modifier = Modifier
+                                .padding(horizontal = 8.dp, vertical = 4.dp)
+                                .testTag("continuous_state_badge")
+                        )
+                    }
                 }
                 IconButton(
                     onClick = { expanded = !expanded },

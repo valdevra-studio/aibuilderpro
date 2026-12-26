@@ -49,6 +49,7 @@ import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.util.UUID
 
 const val AUTO_BUILDER_CONTEXT_KEY = "__auto_builder__"
@@ -71,6 +72,8 @@ data class ChatUiState(
     val continuousEngineMode: Boolean = false,
     val isStreaming: Boolean = false,
     val streamingReplyText: String = "",
+    val generationProgressPercent: Int = 0,
+    val generationTokens: Int = 0,
     val errorBanner: String? = null,
     val lastUserPrompt: String? = null
 )
@@ -78,6 +81,8 @@ data class ChatUiState(
 private data class ConvStreamState(
     val isStreaming: Boolean = false,
     val streamingReplyText: String = "",
+    val generationProgressPercent: Int = 0,
+    val generationTokens: Int = 0,
     val errorBanner: String? = null,
     val lastUserPrompt: String? = null,
     val activeBuildSessionKey: String? = null,
@@ -107,6 +112,15 @@ class ChatViewModel(
     private val _streamStates = MutableStateFlow<Map<String, ConvStreamState>>(emptyMap())
     private val _uiState = MutableStateFlow(ChatUiState(conversationId = initialAutoConvId))
     val uiState: StateFlow<ChatUiState> = _uiState.asStateFlow()
+
+    private val _androidIdeas = MutableStateFlow(AndroidAppIdeaCatalog.initialBatch)
+    val androidIdeas: StateFlow<List<AndroidAppIdea>> = _androidIdeas.asStateFlow()
+
+    private val _isLoadingMoreIdeas = MutableStateFlow(false)
+    val isLoadingMoreIdeas: StateFlow<Boolean> = _isLoadingMoreIdeas.asStateFlow()
+
+    @Volatile
+    private var ideasBatchCounter: Int = 1
 
     @Volatile
     private var pendingProjectSync: BoxedProjectSync? = null
@@ -306,6 +320,8 @@ class ChatViewModel(
                     ui.copy(
                         isStreaming = activeState.isStreaming,
                         streamingReplyText = activeState.streamingReplyText,
+                        generationProgressPercent = activeState.generationProgressPercent,
+                        generationTokens = activeState.generationTokens,
                         errorBanner = activeState.errorBanner,
                         lastUserPrompt = activeState.lastUserPrompt
                     )
@@ -394,6 +410,8 @@ class ChatViewModel(
             preferredFramework = if (projectId == null && !clearDraft) current.preferredFramework else null,
             isStreaming = st.isStreaming,
             streamingReplyText = st.streamingReplyText,
+            generationProgressPercent = st.generationProgressPercent,
+            generationTokens = st.generationTokens,
             errorBanner = st.errorBanner,
             lastUserPrompt = st.lastUserPrompt
         )
@@ -422,6 +440,8 @@ class ChatViewModel(
                                     conversationId = latestInDb,
                                     isStreaming = existingStream.isStreaming,
                                     streamingReplyText = existingStream.streamingReplyText,
+                                    generationProgressPercent = existingStream.generationProgressPercent,
+                                    generationTokens = existingStream.generationTokens,
                                     errorBanner = existingStream.errorBanner,
                                     lastUserPrompt = existingStream.lastUserPrompt
                                 )
@@ -470,7 +490,103 @@ class ChatViewModel(
     }
 
     fun setPreferredFramework(framework: FrameworkType?) {
-        _uiState.update { it.copy(preferredFramework = framework) }
+        val coerced = framework?.let { FrameworkType.coerceToAndroid(it) }
+        _uiState.update { it.copy(preferredFramework = coerced) }
+    }
+
+    /**
+     * Loads the next batch of native Android + public API starter app ideas for infinite scroll.
+     * Attempts live AI generation when online and idle; seamlessly falls back to the curated
+     * offline catalog so scrolling never errors or runs out of complete app prompts.
+     */
+    fun loadMoreAndroidIdeas(useAiIfAvailable: Boolean = true) {
+        if (_isLoadingMoreIdeas.value) return
+        val currentIdeas = _androidIdeas.value
+        val existingTitles = currentIdeas.map { it.title }.toSet()
+        val batchSeed = ideasBatchCounter++
+        _isLoadingMoreIdeas.value = true
+
+        viewModelScope.launch {
+            try {
+                val aiIdeas = if (useAiIfAvailable && isOnline.value && !_uiState.value.isStreaming) {
+                    val currentSettings = settings.value
+                    val provider = AiProviderType.fromId(currentSettings.activeProviderId)
+                    val avoidList = currentIdeas.takeLast(12).joinToString(", ") { it.title }
+                    val prompt = buildString {
+                        append("Generate ${AndroidAppIdeaCatalog.BATCH_SIZE} unique, practical, complete native Android app ideas (Kotlin + Jetpack Compose + Material 3).\n")
+                        append("Each idea MUST pair with a real public HTTPS API (no-key preferred) or Android Jetpack/Room API suitable for generating a complete working app.\n")
+                        append("Avoid repeating these existing titles: $avoidList\n")
+                        append(
+                            """
+                            Return ONLY a valid JSON array (no markdown fences) with this exact schema:
+                            [
+                              {
+                                "title": "Short Android App Title",
+                                "api": "Short API Name",
+                                "prompt": "Build a complete native Android app in Kotlin and Jetpack Compose with Material 3 using [API name and https URL] via Retrofit, Room offline cache, ViewModel + StateFlow, screens, features, and JUnit tests."
+                              }
+                            ]
+                            """.trimIndent()
+                        )
+                    }
+                    runCatching {
+                        withTimeoutOrNull(6_000L) {
+                            val buf = StringBuilder()
+                            aiEngine.stream(
+                                provider = provider,
+                                request = AiRequest(
+                                    prompt = prompt,
+                                    systemInstruction = "You are a native Android product architect. Return ONLY a strict JSON array of Kotlin + Jetpack Compose app ideas with real HTTPS APIs.",
+                                    modelId = currentSettings.activeModelId,
+                                    jsonMode = true,
+                                    temperature = 0.7,
+                                    maxTokens = 1024,
+                                    freshContext = true,
+                                    taskTag = "idea_discovery"
+                                ),
+                                profile = currentSettings.resourceProfile,
+                                autoFallback = currentSettings.autoFallbackEnabled
+                            ).collect { evt ->
+                                when (evt) {
+                                    is AiStreamEvent.Delta -> buf.append(evt.text)
+                                    is AiStreamEvent.Completed -> {
+                                        if (buf.isEmpty() && evt.fullText.isNotEmpty()) {
+                                            buf.append(evt.fullText)
+                                        }
+                                    }
+                                }
+                            }
+                            AndroidAppIdeaCatalog.parseAiIdeasJson(
+                                raw = buf.toString(),
+                                existingTitles = existingTitles,
+                                seedIndex = batchSeed
+                            )
+                        }
+                    }.getOrNull().orEmpty()
+                } else {
+                    emptyList()
+                }
+
+                val batch = if (aiIdeas.isNotEmpty()) {
+                    aiIdeas
+                } else {
+                    AndroidAppIdeaCatalog.nextCuratedBatch(
+                        existingTitles = existingTitles,
+                        existingCount = currentIdeas.size,
+                        count = AndroidAppIdeaCatalog.BATCH_SIZE
+                    )
+                }
+
+                if (batch.isNotEmpty()) {
+                    _androidIdeas.update { prev ->
+                        val prevTitles = prev.map { it.title.lowercase() }.toSet()
+                        prev + batch.filter { it.title.lowercase() !in prevTitles }
+                    }
+                }
+            } finally {
+                _isLoadingMoreIdeas.value = false
+            }
+        }
     }
 
     fun pauseContinuous() {
@@ -608,7 +724,8 @@ class ChatViewModel(
 
     fun createQuickProject(name: String, framework: FrameworkType) {
         viewModelScope.launch {
-            val proj = repository.createProject(name, "Created in Studio", framework)
+            val androidFramework = FrameworkType.coerceToAndroid(framework)
+            val proj = repository.createProject(name, "Native Android project created in Studio", androidFramework)
             repository.initGit(proj.id)
             val newConvId = "conv_${proj.id.take(10)}_${UUID.randomUUID().toString().take(6)}"
             switchContextInternal(
@@ -720,7 +837,13 @@ class ChatViewModel(
         builderEngine.markCancelled(sessionKey)
         aiEngine.offlineEngine.cancelGeneration()
         updateConvStream(convId) {
-            it.copy(isStreaming = false, streamingReplyText = "", job = null)
+            it.copy(
+                isStreaming = false,
+                streamingReplyText = "",
+                generationProgressPercent = 0,
+                generationTokens = 0,
+                job = null
+            )
         }
     }
 
@@ -928,7 +1051,8 @@ class ChatViewModel(
                         projectId = resolvedProject?.id.orEmpty(),
                         conversationId = convId,
                         projectName = resolvedProject?.name.orEmpty(),
-                        preferredFramework = selectedFramework ?: resolvedProject?.let { FrameworkType.fromId(it.frameworkId) },
+                        preferredFramework = selectedFramework?.let { FrameworkType.coerceToAndroid(it) }
+                            ?: resolvedProject?.let { FrameworkType.coerceToAndroid(FrameworkType.fromId(it.frameworkId)) },
                         approvalPolicy = policyConfig,
                         limits = limitsConfig
                     )
@@ -981,7 +1105,7 @@ class ChatViewModel(
                         maxLoopIterations = currentSettings.loopMaxIterations,
                         dynamicFrameworkTemplatesEnabled = currentSettings.dynamicFrameworkTemplatesEnabled,
                         sessionKey = convId,
-                        preferredFramework = selectedFramework,
+                        preferredFramework = selectedFramework?.let { FrameworkType.coerceToAndroid(it) },
                         onStreamSummary = { summary ->
                             updateConvStream(convId) { it.copy(streamingReplyText = summary) }
                         }
@@ -1137,7 +1261,7 @@ class ChatViewModel(
                         provider = provider,
                         request = AiRequest(
                             prompt = fullPrompt,
-                            systemInstruction = "You are AIBuilder Pro, a native Android AI software engineering studio. Help the user plan, design, or build any software application concisely and accurately.",
+                            systemInstruction = "You are AIBuilder Pro, a native Android-only AI software engineering studio. Help the user plan, design, or build native Android apps (Kotlin + Jetpack Compose + Material 3, or Java + Views if requested) concisely and accurately. Do not generate web, Flutter, React Native, Python, Node, or iOS projects.",
                             history = history,
                             modelId = modelId,
                             images = attachedImages,
@@ -1149,17 +1273,38 @@ class ChatViewModel(
                     ).collect { evt ->
                         when (evt) {
                             is AiStreamEvent.Delta -> {
-                                replyBuffer.append(evt.text)
-                                updateConvStream(convId) { it.copy(streamingReplyText = replyBuffer.toString()) }
+                                if (evt.text.isNotEmpty()) {
+                                    replyBuffer.append(evt.text)
+                                }
+                                val estTok = if (evt.estimatedTokens > 0) evt.estimatedTokens else (replyBuffer.length / 4).coerceAtLeast(0)
+                                val pct = evt.progressPercent ?: com.example.core.ai.estimateGenerationPercent(
+                                    estimatedTokens = estTok,
+                                    maxTokens = currentSettings.modelMaxTokens,
+                                    jsonMode = false,
+                                    taskTag = "chat"
+                                )
+                                updateConvStream(convId) {
+                                    it.copy(
+                                        streamingReplyText = replyBuffer.toString(),
+                                        generationProgressPercent = pct.coerceIn(1, 99),
+                                        generationTokens = estTok
+                                    )
+                                }
                             }
                             is AiStreamEvent.Completed -> {
                                 if (replyBuffer.isEmpty() && evt.fullText.isNotEmpty()) {
                                     replyBuffer.append(evt.fullText)
-                                    updateConvStream(convId) { it.copy(streamingReplyText = replyBuffer.toString()) }
                                 }
                                 usedModel = evt.modelUsed
                                 usedProvider = evt.providerUsed
                                 totalTokens = evt.promptTokens + evt.completionTokens
+                                updateConvStream(convId) {
+                                    it.copy(
+                                        streamingReplyText = replyBuffer.toString(),
+                                        generationProgressPercent = 100,
+                                        generationTokens = evt.completionTokens.coerceAtLeast(it.generationTokens)
+                                    )
+                                }
                             }
                         }
                     }
@@ -1184,7 +1329,13 @@ class ChatViewModel(
                 updateConvStream(convId) { it.copy(errorBanner = msg) }
             } finally {
                 updateConvStream(convId) {
-                    it.copy(isStreaming = false, streamingReplyText = "", job = null)
+                    it.copy(
+                        isStreaming = false,
+                        streamingReplyText = "",
+                        generationProgressPercent = 0,
+                        generationTokens = 0,
+                        job = null
+                    )
                 }
             }
         }
@@ -1193,6 +1344,8 @@ class ChatViewModel(
             it.copy(
                 isStreaming = true,
                 streamingReplyText = "",
+                generationProgressPercent = 1,
+                generationTokens = 0,
                 errorBanner = null,
                 lastUserPrompt = rawPrompt,
                 activeBuildSessionKey = sessionKey,

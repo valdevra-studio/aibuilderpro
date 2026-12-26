@@ -70,6 +70,23 @@ class AppContainer(context: Context) {
 
     val valdevra by lazy {
         appScope.launch {
+            settingsPreferences.settings.first().let { initial ->
+                val modelPath = initial.activeOfflineModelPath
+                if (initial.liteRtSettings.autoLoadLastModel &&
+                    !modelPath.isNullOrBlank() &&
+                    java.io.File(modelPath).isFile &&
+                    !liteRtOfflineEngine.state.value.isLoaded
+                ) {
+                    runCatching {
+                        liteRtOfflineEngine.loadModel(
+                            modelPath = modelPath,
+                            useGpu = initial.offlineUseGpu,
+                            profile = initial.resourceProfile,
+                            liteRtSettings = initial.liteRtSettings
+                        )
+                    }
+                }
+            }
             settingsPreferences.settings.collect { s ->
                 cachedRemoteBuildUrl = s.remoteBuildServerUrl
             }

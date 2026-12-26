@@ -34,8 +34,11 @@ class ExampleUnitTest {
         assertEquals(2, parsed.size)
         assertEquals("src/main.py", parsed[0].first)
         assertEquals("print(\"hello\")", parsed[0].second)
-        assertEquals(FrameworkType.PYTHON_FASTAPI, FrameworkType.inferFromPrompt("Build a FastAPI backend"))
+        assertEquals(FrameworkType.KOTLIN_COMPOSE, FrameworkType.inferFromPrompt("Build a FastAPI backend"))
+        assertEquals(FrameworkType.KOTLIN_COMPOSE, FrameworkType.inferFromPrompt("Build a React web dashboard"))
+        assertEquals(FrameworkType.ANDROID_JAVA, FrameworkType.inferFromPrompt("Build an Android app with Java and XML layouts"))
         assertEquals(FrameworkType.KOTLIN_COMPOSE, FrameworkType.inferFromPrompt("Build an e-commerce Android app"))
+        assertEquals(FrameworkType.KOTLIN_COMPOSE, FrameworkType.coerceToAndroid(FrameworkType.PYTHON_FASTAPI))
     }
 
     @Test
@@ -185,15 +188,16 @@ class ExampleUnitTest {
     }
 
     @Test
-    fun `framework inference covers extended mobile web backend and systems languages`() {
-        assertEquals(FrameworkType.SVELTE, FrameworkType.inferFromPrompt("Build a SvelteKit dashboard"))
-        assertEquals(FrameworkType.NUXT, FrameworkType.inferFromPrompt("Create a Nuxt marketing site"))
-        assertEquals(FrameworkType.SOLIDJS, FrameworkType.inferFromPrompt("Build a SolidJS reactive app"))
-        assertEquals(FrameworkType.ASTRO, FrameworkType.inferFromPrompt("Create an Astro blog"))
-        assertEquals(FrameworkType.FASTIFY, FrameworkType.inferFromPrompt("Build a Fastify JSON service"))
-        assertEquals(FrameworkType.CSHARP_DOTNET, FrameworkType.inferFromPrompt("Create a C# .NET Web API"))
-        assertEquals(FrameworkType.CPP, FrameworkType.inferFromPrompt("Build a C++ CLI parser"))
-        assertEquals(FrameworkType.SWIFT, FrameworkType.inferFromPrompt("Create a SwiftUI notes app"))
+    fun `framework inference always returns native Android stacks`() {
+        assertEquals(FrameworkType.KOTLIN_COMPOSE, FrameworkType.inferFromPrompt("Build a SvelteKit dashboard"))
+        assertEquals(FrameworkType.KOTLIN_COMPOSE, FrameworkType.inferFromPrompt("Create a Nuxt marketing site"))
+        assertEquals(FrameworkType.KOTLIN_COMPOSE, FrameworkType.inferFromPrompt("Build a SolidJS reactive app"))
+        assertEquals(FrameworkType.KOTLIN_COMPOSE, FrameworkType.inferFromPrompt("Create an Astro blog"))
+        assertEquals(FrameworkType.KOTLIN_COMPOSE, FrameworkType.inferFromPrompt("Build a Fastify JSON service"))
+        assertEquals(FrameworkType.KOTLIN_COMPOSE, FrameworkType.inferFromPrompt("Create a C# .NET Web API"))
+        assertEquals(FrameworkType.KOTLIN_COMPOSE, FrameworkType.inferFromPrompt("Build a C++ CLI parser"))
+        assertEquals(FrameworkType.KOTLIN_COMPOSE, FrameworkType.inferFromPrompt("Create a SwiftUI notes app"))
+        assertEquals(FrameworkType.ANDROID_JAVA, FrameworkType.inferFromPrompt("Build an Android app with XML views"))
     }
 
     @Test
@@ -242,5 +246,119 @@ class ExampleUnitTest {
         val body = result.updatedEndpoint.lastResponseBody.orEmpty()
         assertTrue(body.contains("Missing environment variable(s)"))
         assertTrue(body.contains("{{MISSING_TOKEN}}"))
+    }
+
+    @Test
+    fun `android app idea catalog produces endless unique Android and API batches`() {
+        val collected = com.example.feature.chat.AndroidAppIdeaCatalog.initialBatch.toMutableList()
+        repeat(10) {
+            val next = com.example.feature.chat.AndroidAppIdeaCatalog.nextCuratedBatch(
+                existingTitles = collected.map { it.title }.toSet(),
+                existingCount = collected.size,
+                count = com.example.feature.chat.AndroidAppIdeaCatalog.BATCH_SIZE
+            )
+            assertEquals(com.example.feature.chat.AndroidAppIdeaCatalog.BATCH_SIZE, next.size)
+            collected.addAll(next)
+        }
+        assertEquals(44, collected.size)
+        assertEquals("All idea IDs must be unique", collected.size, collected.map { it.id }.toSet().size)
+        assertEquals("All idea titles must be unique", collected.size, collected.map { it.title.lowercase() }.toSet().size)
+        assertTrue(collected.all { it.apiTag.isNotBlank() })
+        assertTrue(collected.all { "android" in it.fullPrompt.lowercase() && "kotlin" in it.fullPrompt.lowercase() })
+    }
+
+    @Test
+    fun `android app idea catalog parses AI JSON batches deduplicates and enforces Android`() {
+        val raw = """
+            ```json
+            {
+              "ideas": [
+                {
+                  "title": "E-Commerce Android App",
+                  "api": "Fake Store API",
+                  "prompt": "Duplicate title should be skipped cleanly with enough description length."
+                },
+                {
+                  "title": "Solar Flare Monitor",
+                  "api": "NASA DONKI API",
+                  "prompt": "Track solar storms and aurora forecasts using https://api.nasa.gov/DONKI/ with Room offline alerts."
+                }
+              ]
+            }
+            ```
+        """.trimIndent()
+        val parsed = com.example.feature.chat.AndroidAppIdeaCatalog.parseAiIdeasJson(
+            raw = raw,
+            existingTitles = setOf("E-Commerce Android App"),
+            seedIndex = 2
+        )
+        assertEquals(1, parsed.size)
+        val idea = parsed.first()
+        assertEquals("Solar Flare Monitor", idea.title)
+        assertEquals("NASA DONKI API", idea.apiTag)
+        assertTrue(idea.isAiGenerated)
+        assertTrue("Prompt should enforce native Android & Kotlin", "android" in idea.fullPrompt.lowercase() && "kotlin" in idea.fullPrompt.lowercase())
+    }
+
+    @Test
+    fun `estimateGenerationPercent stays bounded and monotonically increases`() {
+        val zero = com.example.core.ai.estimateGenerationPercent(
+            estimatedTokens = 0,
+            maxTokens = 2048,
+            jsonMode = false,
+            taskTag = "chat"
+        )
+        val early = com.example.core.ai.estimateGenerationPercent(
+            estimatedTokens = 80,
+            maxTokens = 2048,
+            jsonMode = false,
+            taskTag = "chat"
+        )
+        val mid = com.example.core.ai.estimateGenerationPercent(
+            estimatedTokens = 600,
+            maxTokens = 2048,
+            jsonMode = false,
+            taskTag = "chat"
+        )
+        val late = com.example.core.ai.estimateGenerationPercent(
+            estimatedTokens = 4000,
+            maxTokens = 2048,
+            jsonMode = false,
+            taskTag = "chat"
+        )
+        val jsonMid = com.example.core.ai.estimateGenerationPercent(
+            estimatedTokens = 600,
+            maxTokens = 2048,
+            jsonMode = true,
+            taskTag = "code_gen"
+        )
+        assertTrue("Expected zero/start in 1..10, got $zero", zero in 1..10)
+        assertTrue("Expected monotonic increase: $zero <= $early <= $mid <= $late", zero <= early && early <= mid && mid <= late)
+        assertTrue("Streaming estimate must cap below 100 before completion, got $late", late in 1..98)
+        assertTrue("JSON estimate must stay bounded, got $jsonMid", jsonMid in 1..98)
+    }
+
+    @Test
+    fun `liteRt presets and defaults target fast accurate native Android agent coding`() {
+        val best = com.example.core.common.LiteRtSettings.BEST_AGENT_CODING
+        assertEquals(com.example.core.common.OfflineBackendType.AUTO, best.backend)
+        assertEquals(4096, best.contextLength)
+        assertEquals(2048, best.maxOutputTokens)
+        assertEquals(0.15f, best.temperature, 0.001f)
+        assertEquals(0.90f, best.topP, 0.001f)
+        assertEquals(16, best.topK)
+        assertTrue(best.prefillPrefaceOnInit)
+        assertTrue(best.responseFormatJson)
+        assertTrue(best.autoLoadLastModel)
+        assertTrue(best.fastCodeMode)
+        assertFalse(best.enableThinking)
+
+        assertEquals(
+            com.example.core.common.AiProviderType.LITERT_OFFLINE,
+            com.example.core.common.AiProviderType.fromId("unknown_or_empty")
+        )
+        assertTrue(com.example.core.common.LiteRtSettings.LOW_RAM_SAFE.contextLength <= best.contextLength)
+        assertTrue(com.example.core.common.LiteRtSettings.DEEP_REASONING.enableThinking)
+        assertTrue(com.example.core.common.LiteRtSettings.ULTRA_FAST.maxOutputTokens <= best.maxOutputTokens)
     }
 }

@@ -156,10 +156,12 @@ object ValdevraZeroTokenAppGenerator {
             package $pkg.ui.state
 
             import androidx.lifecycle.ViewModel
+            ${if (includeRoom) "import androidx.lifecycle.ViewModelProvider\n            import androidx.lifecycle.viewModelScope\n            import $pkg.data.local.AppRecordRepository" else ""}
             import kotlinx.coroutines.flow.MutableStateFlow
             import kotlinx.coroutines.flow.StateFlow
             import kotlinx.coroutines.flow.asStateFlow
             import kotlinx.coroutines.flow.update
+            ${if (includeRoom) "import kotlinx.coroutines.launch" else ""}
             import java.util.UUID
 
             enum class RecordFilter(val label: String) {
@@ -210,10 +212,22 @@ object ValdevraZeroTokenAppGenerator {
                     else records.count { it.completed }.toFloat() / records.size.toFloat()
             }
 
-            class AppViewModel : ViewModel() {
+            class AppViewModel(
+                ${if (includeRoom) "private val repository: AppRecordRepository? = null" else ""}
+            ) : ViewModel() {
                 private val _uiState = MutableStateFlow(AppUiState())
                 val uiState: StateFlow<AppUiState> = _uiState.asStateFlow()
 
+                ${if (includeRoom) """init {
+                    repository?.let { repo ->
+                        viewModelScope.launch {
+                            repo.observeRecords().collect { persisted ->
+                                _uiState.update { it.copy(records = persisted) }
+                            }
+                        }
+                    }
+                }
+                """ else ""}
                 fun addRecord(title: String, notes: String = "", category: String = "General") {
                     val cleanTitle = title.trim()
                     if (cleanTitle.isEmpty()) return
@@ -228,23 +242,27 @@ object ValdevraZeroTokenAppGenerator {
                             statusMessage = "Added ${'$'}cleanTitle"
                         )
                     }
+                    ${if (includeRoom) "repository?.let { repo -> viewModelScope.launch { repo.upsert(entry) } }" else ""}
                 }
 
                 fun toggleCompleted(recordId: String) {
+                    var updatedEntry: AppRecord? = null
                     _uiState.update { state ->
                         state.copy(
                             records = state.records.map { rec ->
                                 if (rec.id == recordId) {
-                                    rec.copy(completed = !rec.completed, updatedAtMs = System.currentTimeMillis())
+                                    rec.copy(completed = !rec.completed, updatedAtMs = System.currentTimeMillis()).also { updatedEntry = it }
                                 } else rec
                             }
                         )
                     }
+                    ${if (includeRoom) "updatedEntry?.let { entry -> repository?.let { repo -> viewModelScope.launch { repo.upsert(entry) } } }" else ""}
                 }
 
                 fun updateRecord(recordId: String, title: String, notes: String, category: String) {
                     val cleanTitle = title.trim()
                     if (cleanTitle.isEmpty()) return
+                    var updatedEntry: AppRecord? = null
                     _uiState.update { state ->
                         state.copy(
                             records = state.records.map { rec ->
@@ -254,12 +272,13 @@ object ValdevraZeroTokenAppGenerator {
                                         notes = notes.trim(),
                                         category = category.trim().ifBlank { "General" },
                                         updatedAtMs = System.currentTimeMillis()
-                                    )
+                                    ).also { updatedEntry = it }
                                 } else rec
                             },
                             statusMessage = "Updated ${'$'}cleanTitle"
                         )
                     }
+                    ${if (includeRoom) "updatedEntry?.let { entry -> repository?.let { repo -> viewModelScope.launch { repo.upsert(entry) } } }" else ""}
                 }
 
                 fun deleteRecord(recordId: String) {
@@ -269,6 +288,7 @@ object ValdevraZeroTokenAppGenerator {
                             statusMessage = "Removed $itemNoun"
                         )
                     }
+                    ${if (includeRoom) "repository?.let { repo -> viewModelScope.launch { repo.deleteById(recordId) } }" else ""}
                 }
 
                 fun setSearchQuery(query: String) {
@@ -285,11 +305,22 @@ object ValdevraZeroTokenAppGenerator {
 
                 fun clearAll() {
                     _uiState.update { it.copy(records = emptyList(), statusMessage = "Cleared all $itemNounPlural") }
+                    ${if (includeRoom) "repository?.let { repo -> viewModelScope.launch { repo.clearAll() } }" else ""}
                 }
 
                 fun clearStatusMessage() {
                     _uiState.update { it.copy(statusMessage = null) }
                 }
+                ${if (includeRoom) """
+                companion object {
+                    fun factory(repository: AppRecordRepository): ViewModelProvider.Factory =
+                        object : ViewModelProvider.Factory {
+                            @Suppress("UNCHECKED_CAST")
+                            override fun <T : ViewModel> create(modelClass: Class<T>): T {
+                                return AppViewModel(repository) as T
+                            }
+                        }
+                }""" else ""}
             }
         """.trimIndent() + "\n"
 
@@ -346,6 +377,47 @@ object ValdevraZeroTokenAppGenerator {
                 @Database(entities = [AppRecordEntity::class], version = 1, exportSchema = false)
                 abstract class AppDatabase : RoomDatabase() {
                     abstract fun recordDao(): AppRecordDao
+                }
+            """.trimIndent() + "\n"
+
+            files["app/src/main/java/$pkgDir/data/local/AppRecordRepository.kt"] = """
+                package $pkg.data.local
+
+                import $pkg.ui.state.AppRecord
+                import kotlinx.coroutines.flow.Flow
+                import kotlinx.coroutines.flow.map
+
+                class AppRecordRepository(private val dao: AppRecordDao) {
+                    fun observeRecords(): Flow<List<AppRecord>> =
+                        dao.observeAll().map { rows ->
+                            rows.map { row ->
+                                AppRecord(
+                                    id = row.id,
+                                    title = row.title,
+                                    notes = row.notes,
+                                    category = row.category,
+                                    completed = row.completed,
+                                    updatedAtMs = row.updatedAtMs
+                                )
+                            }
+                        }
+
+                    suspend fun upsert(record: AppRecord) {
+                        dao.upsert(
+                            AppRecordEntity(
+                                id = record.id,
+                                title = record.title,
+                                notes = record.notes,
+                                category = record.category,
+                                completed = record.completed,
+                                updatedAtMs = record.updatedAtMs
+                            )
+                        )
+                    }
+
+                    suspend fun deleteById(recordId: String) = dao.deleteById(recordId)
+
+                    suspend fun clearAll() = dao.clearAll()
                 }
             """.trimIndent() + "\n"
         }
@@ -885,9 +957,6 @@ object ValdevraZeroTokenAppGenerator {
             """
         } else ""
         val settingsTabIndex = if (includeAnalytics) 2 else 1
-        val analyticsImport = if (includeAnalytics) {
-            "import androidx.compose.material.icons.rounded.BarChart\nimport $pkg.ui.screens.AnalyticsScreen\n"
-        } else ""
         val analyticsWhenBranch = if (includeAnalytics) {
             "                        1 -> AnalyticsScreen(state = state)\n"
         } else ""
@@ -923,6 +992,7 @@ object ValdevraZeroTokenAppGenerator {
             import androidx.compose.runtime.setValue
             import androidx.compose.ui.Modifier
             import androidx.lifecycle.viewmodel.compose.viewModel
+            ${if (includeRoom) "import androidx.room.Room\n            import $pkg.data.local.AppDatabase\n            import $pkg.data.local.AppRecordRepository" else ""}
             ${if (includeAnalytics) "import $pkg.ui.screens.AnalyticsScreen" else ""}
             import $pkg.ui.screens.DetailScreen
             import $pkg.ui.screens.HomeScreen
@@ -934,8 +1004,14 @@ object ValdevraZeroTokenAppGenerator {
                 override fun onCreate(savedInstanceState: Bundle?) {
                     super.onCreate(savedInstanceState)
                     enableEdgeToEdge()
+                    ${if (includeRoom) """val database = Room.databaseBuilder(
+                        applicationContext,
+                        AppDatabase::class.java,
+                        "$slug.db"
+                    ).build()
+                    val recordRepository = AppRecordRepository(database.recordDao())""" else ""}
                     setContent {
-                        val vm: AppViewModel = viewModel()
+                        val vm: AppViewModel = ${if (includeRoom) "viewModel(factory = AppViewModel.factory(recordRepository))" else "viewModel()"}
                         val state by vm.uiState.collectAsState()
                         val systemDark = isSystemInDarkTheme()
                         val darkTheme = state.darkThemeOverride ?: systemDark
@@ -1040,11 +1116,6 @@ object ValdevraZeroTokenAppGenerator {
                 }
             }
         """.trimIndent() + "\n"
-
-        // Suppress unused import warning on analyticsImport variable kept clear
-        if (analyticsImport.isEmpty()) {
-            // no-op
-        }
 
         // Synthesize Gradle, Manifest, Resources, ProGuard, .gitignore, README
         val skeleton = ValdevraAndroidProjectSynthesizer.completeProjectSkeleton(cleanName, files)

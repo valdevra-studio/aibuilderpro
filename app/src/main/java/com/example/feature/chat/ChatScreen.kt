@@ -7,7 +7,9 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -61,6 +63,7 @@ import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.FilledIconButton
 import androidx.compose.material3.FilterChip
@@ -83,10 +86,15 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.filter
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -141,6 +149,8 @@ fun ChatScreen(
     val isContinuousRunning by viewModel.isContinuousSessionRunning.collectAsStateWithLifecycle()
     val recoverableSessions by viewModel.recoverableContinuousSessions.collectAsStateWithLifecycle()
     val continuousLiveOutput by viewModel.activeContinuousLiveOutput.collectAsStateWithLifecycle()
+    val androidIdeas by viewModel.androidIdeas.collectAsStateWithLifecycle()
+    val isLoadingMoreIdeas by viewModel.isLoadingMoreIdeas.collectAsStateWithLifecycle()
 
     val effectiveProjectId = uiState.contextProjectId ?: settings.activeProjectId
     val activeProject = projects.firstOrNull { it.id == effectiveProjectId }
@@ -203,6 +213,12 @@ fun ChatScreen(
         contentWindowInsets = WindowInsets(0, 0, 0, 0),
         snackbarHost = { SnackbarHost(snackbarHostState) },
         topBar = {
+            val activeGenPercent = when {
+                activeContinuousSession != null && isContinuousRunning -> activeContinuousSession!!.progressPercent
+                liveProgress.status == GenerationStatus.RUNNING -> liveProgress.progressPercent
+                uiState.isStreaming && uiState.generationProgressPercent > 0 -> uiState.generationProgressPercent
+                else -> 0
+            }
             StudioChatTopBar(
                 activeProject = activeProject,
                 activeProvider = activeProvider,
@@ -211,6 +227,7 @@ fun ChatScreen(
                 offlineLoaded = offlineState.isLoaded,
                 loopGenerationEnabled = settings.loopGenerationEnabled,
                 backgroundBuildsCount = backgroundBuildsCount,
+                activeGenerationPercent = activeGenPercent,
                 onOpenWorkspaceHub = onOpenWorkspaceHub,
                 onSelectProjectClick = { showProjectSheet = true },
                 onSelectProviderClick = { showProviderSheet = true },
@@ -339,6 +356,9 @@ fun ChatScreen(
                 if (messages.isEmpty() && !uiState.isStreaming && activeContinuousSession == null) {
                     EmptyChatHero(
                         activeProject = activeProject,
+                        ideas = androidIdeas,
+                        isLoadingMoreIdeas = isLoadingMoreIdeas,
+                        onLoadMoreIdeas = { viewModel.loadMoreAndroidIdeas() },
                         onQuickPrompt = { prompt -> viewModel.sendMessage(prompt) },
                         modifier = Modifier
                             .weight(1f)
@@ -432,7 +452,18 @@ fun ChatScreen(
                             }
                             if (uiState.streamingReplyText.isNotBlank() || liveProgress.status == GenerationStatus.IDLE) {
                                 item(key = "streaming_assistant_bubble") {
-                                    StreamingAssistantCard(text = uiState.streamingReplyText)
+                                    StreamingAssistantCard(
+                                        text = uiState.streamingReplyText,
+                                        progressPercent = if (uiState.generationProgressPercent > 0) uiState.generationProgressPercent
+                                        else offlineState.generationProgressPercent,
+                                        tokensGenerated = if (uiState.generationTokens > 0) uiState.generationTokens
+                                        else offlineState.generatedTokens,
+                                        providerLabel = if (activeProvider.isOffline) {
+                                            offlineState.loadedModelName ?: "LiteRT-LM Offline"
+                                        } else {
+                                            settings.activeModelId.ifBlank { activeProvider.displayName }
+                                        }
+                                    )
                                 }
                             }
                         }
@@ -791,7 +822,7 @@ fun ChatScreen(
         var selectedFw by remember { mutableStateOf(FrameworkType.KOTLIN_COMPOSE) }
         AlertDialog(
             onDismissRequest = { showNewProjectDialog = false },
-            title = { Text("New Blank Workspace") },
+            title = { Text("New Android Workspace") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     OutlinedTextField(
@@ -801,19 +832,12 @@ fun ChatScreen(
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth()
                     )
-                    Text("Framework", style = MaterialTheme.typography.labelMedium)
+                    Text("Android Stack", style = MaterialTheme.typography.labelMedium)
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
-                        listOf(
-                            FrameworkType.KOTLIN_COMPOSE,
-                            FrameworkType.VANILLA_WEB,
-                            FrameworkType.REACT,
-                            FrameworkType.PYTHON_FASTAPI,
-                            FrameworkType.NODE_EXPRESS,
-                            FrameworkType.FLUTTER
-                        ).forEach { fw ->
+                        FrameworkType.androidOnlyFrameworks.forEach { fw ->
                             InputChip(
                                 selected = fw == selectedFw,
                                 onClick = { selectedFw = fw },
@@ -849,6 +873,7 @@ private fun StudioChatTopBar(
     offlineLoaded: Boolean,
     loopGenerationEnabled: Boolean,
     backgroundBuildsCount: Int,
+    activeGenerationPercent: Int = 0,
     onOpenWorkspaceHub: () -> Unit,
     onSelectProjectClick: () -> Unit,
     onSelectProviderClick: () -> Unit,
@@ -946,9 +971,17 @@ private fun StudioChatTopBar(
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(
-                            text = if (activeProvider.isOffline) "Offline AI" else activeModel.take(12),
-                            style = MaterialTheme.typography.labelSmall,
-                            maxLines = 1
+                            text = when {
+                                activeGenerationPercent in 1..99 -> "$activeGenerationPercent%"
+                                activeProvider.isOffline -> "Offline AI"
+                                else -> activeModel.take(12)
+                            },
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = if (activeGenerationPercent in 1..99) JetBrainsMonoFontFamily else MaterialTheme.typography.labelSmall.fontFamily
+                            ),
+                            color = if (activeGenerationPercent in 1..99) ElectricCyan else MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            modifier = Modifier.testTag("top_bar_status_label")
                         )
                     }
                 }
@@ -993,31 +1026,81 @@ private fun StudioChatTopBar(
 @Composable
 private fun EmptyChatHero(
     activeProject: ProjectEntity?,
+    ideas: List<AndroidAppIdea>,
+    isLoadingMoreIdeas: Boolean,
+    onLoadMoreIdeas: () -> Unit,
     onQuickPrompt: (String) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val starterPrompts = if (activeProject != null) {
+    val projectPrompts = if (activeProject != null) {
         listOf(
-            "Audit & Fix Issues" to "Analyze all files in ${activeProject.name}, fix any syntax, wiring, or security issues, and summarize what was improved.",
-            "Add New Feature Screen" to "Implement a complete new feature module for ${activeProject.name} matching its ${FrameworkType.fromId(activeProject.frameworkId).displayName} architecture.",
-            "Add Comprehensive Tests" to "Generate clean unit tests for ${activeProject.name}'s core logic and edge cases.",
-            "Polish UI & Error Handling" to "Review ${activeProject.name} and upgrade loading states, validation, and responsive layout polish."
+            AndroidAppIdea(
+                id = "proj_audit",
+                title = "Audit & Fix Issues",
+                apiTag = "Static Audit",
+                fullPrompt = "Analyze all files in ${activeProject.name}, fix any syntax, wiring, or security issues, and summarize what was improved."
+            ),
+            AndroidAppIdea(
+                id = "proj_feature",
+                title = "Add New Feature Screen",
+                apiTag = "Compose UI",
+                fullPrompt = "Implement a complete new native Android feature screen for ${activeProject.name} matching its ${FrameworkType.fromId(activeProject.frameworkId).displayName} architecture."
+            ),
+            AndroidAppIdea(
+                id = "proj_tests",
+                title = "Add Comprehensive Tests",
+                apiTag = "JUnit",
+                fullPrompt = "Generate clean JUnit unit tests for ${activeProject.name}'s core Android logic and edge cases."
+            ),
+            AndroidAppIdea(
+                id = "proj_polish",
+                title = "Polish UI & Error Handling",
+                apiTag = "Material 3",
+                fullPrompt = "Review ${activeProject.name} and upgrade Jetpack Compose loading states, accessibility labels, validation, and responsive Material 3 layout."
+            )
         )
     } else {
-        listOf(
-            "E-Commerce Android App" to "Build a complete e-commerce Android application with authentication, product management, shopping cart, payment integration, admin dashboard, and a modern interface.",
-            "SaaS Web Dashboard" to "Build a modern responsive SaaS analytics web app using HTML, CSS, and JavaScript with dark mode, revenue charts, customer table, and API status monitor.",
-            "FastAPI REST Backend" to "Create a production Python FastAPI backend with JWT authentication, CRUD endpoints, Pydantic validation, and OpenAPI docs.",
-            "Offline Habit Tracker" to "Build a clean Kotlin Jetpack Compose habit tracker app with streaks, daily check-ins, and Room database persistence."
-        )
+        ideas
+    }
+
+    val heroListState = rememberLazyListState()
+    if (activeProject == null) {
+        val currentLoading by rememberUpdatedState(isLoadingMoreIdeas)
+        val currentOnLoadMore by rememberUpdatedState(onLoadMoreIdeas)
+        var lastTriggeredTotal by remember { mutableIntStateOf(-1) }
+        LaunchedEffect(heroListState) {
+            var armed = true
+            snapshotFlow {
+                val layoutInfo = heroListState.layoutInfo
+                val total = layoutInfo.totalItemsCount
+                val lastVisible = layoutInfo.visibleItemsInfo.lastOrNull()?.index ?: 0
+                val hasItems = total > 0 && layoutInfo.visibleItemsInfo.isNotEmpty()
+                val userMoved = heroListState.firstVisibleItemIndex > 0 ||
+                    heroListState.firstVisibleItemScrollOffset > 0 ||
+                    heroListState.isScrollInProgress
+                val atEnd = hasItems && lastVisible >= total - 2
+                Triple(userMoved && atEnd, hasItems && !atEnd, total)
+            }
+                .distinctUntilChanged()
+                .collect { (shouldTrigger, movedAwayFromEnd, total) ->
+                    if (movedAwayFromEnd) {
+                        armed = true
+                    } else if (shouldTrigger && armed && !currentLoading && total > lastTriggeredTotal) {
+                        armed = false
+                        lastTriggeredTotal = total
+                        currentOnLoadMore()
+                    }
+                }
+        }
     }
 
     LazyColumn(
-        modifier = modifier,
+        state = heroListState,
+        modifier = modifier.testTag("start_building_list"),
         contentPadding = PaddingValues(20.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        item {
+        item(key = "hero_banner") {
             Surface(
                 shape = MaterialTheme.shapes.large,
                 color = MaterialTheme.colorScheme.surfaceContainer,
@@ -1052,7 +1135,7 @@ private fun EmptyChatHero(
                                     text = if (activeProject != null) {
                                         "Independent chat · ${FrameworkType.fromId(activeProject.frameworkId).displayName} (${activeProject.language})"
                                     } else {
-                                        "Describe any app — I'll architect, code, validate, and prepare the build."
+                                        "Describe any Android app — I'll architect, code in Kotlin & Compose, validate, and prepare the build."
                                     },
                                     style = MaterialTheme.typography.bodySmall,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1064,21 +1147,37 @@ private fun EmptyChatHero(
             }
         }
 
-        item {
-            Text(
-                text = "Start Building",
-                style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier.padding(top = 4.dp)
-            )
+        item(key = "start_building_header") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 4.dp)
+                    .testTag("start_building_header"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Text(
+                    text = "Start Building",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                if (activeProject == null) {
+                    Text(
+                        text = "${projectPrompts.size} Android + API ideas · Scroll for more",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = ElectricCyan
+                    )
+                }
+            }
         }
 
-        items(starterPrompts) { (title, fullPrompt) ->
+        items(projectPrompts, key = { it.id }) { idea ->
             Surface(
                 modifier = Modifier
                     .fillMaxWidth()
                     .clip(MaterialTheme.shapes.medium)
-                    .clickable { onQuickPrompt(fullPrompt) },
+                    .clickable { onQuickPrompt(idea.fullPrompt) }
+                    .testTag("idea_card_${idea.id}"),
                 shape = MaterialTheme.shapes.medium,
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
@@ -1094,15 +1193,103 @@ private fun EmptyChatHero(
                             .background(Brush.linearGradient(listOf(ElectricCyan, IndigoSpark)))
                     )
                     Spacer(Modifier.width(12.dp))
-                    Column(modifier = Modifier.weight(1f)) {
-                        Text(title, style = MaterialTheme.typography.titleSmall)
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Text(
+                                text = idea.title,
+                                style = MaterialTheme.typography.titleSmall,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false)
+                            )
+                            Surface(
+                                shape = RoundedCornerShape(6.dp),
+                                color = ElectricCyan.copy(alpha = 0.14f)
+                            ) {
+                                Text(
+                                    text = idea.apiTag,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = ElectricCyan,
+                                    maxLines = 1,
+                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                            if (idea.isAiGenerated) {
+                                Surface(
+                                    shape = RoundedCornerShape(6.dp),
+                                    color = IndigoSpark.copy(alpha = 0.22f)
+                                ) {
+                                    Text(
+                                        text = "AI",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = IndigoSpark,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 2.dp)
+                                    )
+                                }
+                            }
+                        }
                         Text(
-                            fullPrompt,
+                            text = idea.fullPrompt,
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                             maxLines = 2,
                             overflow = TextOverflow.Ellipsis
                         )
+                    }
+                }
+            }
+        }
+
+        if (activeProject == null) {
+            item(key = "ideas_infinite_footer") {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 8.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    if (isLoadingMoreIdeas) {
+                        Row(
+                            modifier = Modifier.testTag("ideas_loading_footer"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(
+                                modifier = Modifier.size(18.dp),
+                                strokeWidth = 2.dp,
+                                color = ElectricCyan
+                            )
+                            Text(
+                                text = "Loading more Android app & API ideas...",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    } else {
+                        TextButton(
+                            onClick = onLoadMoreIdeas,
+                            modifier = Modifier
+                                .minimumInteractiveComponentSize()
+                                .testTag("load_more_ideas_btn")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                contentDescription = "Load more Android app ideas",
+                                modifier = Modifier.size(16.dp),
+                                tint = ElectricCyan
+                            )
+                            Spacer(Modifier.width(6.dp))
+                            Text(
+                                text = "Load more Android + API ideas",
+                                color = ElectricCyan
+                            )
+                        }
                     }
                 }
             }
@@ -1212,25 +1399,79 @@ private fun ChatMessageItem(
 }
 
 @Composable
-private fun StreamingAssistantCard(text: String) {
+private fun StreamingAssistantCard(
+    text: String,
+    progressPercent: Int = 0,
+    tokensGenerated: Int = 0,
+    providerLabel: String = ""
+) {
+    val clampedPct = progressPercent.coerceIn(0, 100)
+    val animatedFraction by animateFloatAsState(
+        targetValue = (clampedPct / 100f).coerceIn(0f, 1f),
+        animationSpec = tween(durationMillis = 220),
+        label = "stream_progress_fraction"
+    )
     Surface(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("streaming_assistant_card"),
         shape = RoundedCornerShape(4.dp, 18.dp, 18.dp, 18.dp),
         color = MaterialTheme.colorScheme.surfaceContainerLow,
-        border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.4f))
+        border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.45f))
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
                 Text(
-                    text = "Generating...",
+                    text = if (providerLabel.isNotBlank()) "Generating · $providerLabel" else "Generating...",
                     style = MaterialTheme.typography.labelSmall,
+                    color = ElectricCyan,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f)
+                )
+                if (tokensGenerated > 0) {
+                    Text(
+                        text = "$tokensGenerated tok",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                Surface(
+                    shape = RoundedCornerShape(6.dp),
+                    color = ElectricCyan.copy(alpha = 0.16f)
+                ) {
+                    Text(
+                        text = if (clampedPct > 0) "$clampedPct%" else "...",
+                        style = MaterialTheme.typography.labelSmall.copy(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontWeight = FontWeight.SemiBold
+                        ),
+                        color = ElectricCyan,
+                        modifier = Modifier
+                            .padding(horizontal = 7.dp, vertical = 2.dp)
+                            .testTag("streaming_progress_percent")
+                    )
+                }
+            }
+            Spacer(Modifier.height(6.dp))
+            if (clampedPct > 0) {
+                LinearProgressIndicator(
+                    progress = { animatedFraction },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(4.dp)
+                        .clip(RoundedCornerShape(2.dp)),
                     color = ElectricCyan
                 )
-                Spacer(Modifier.width(10.dp))
+            } else {
                 LinearProgressIndicator(
                     modifier = Modifier
-                        .weight(1f)
-                        .height(3.dp)
+                        .fillMaxWidth()
+                        .height(4.dp)
                         .clip(RoundedCornerShape(2.dp)),
                     color = ElectricCyan
                 )
@@ -1373,9 +1614,9 @@ private fun ChatComposerBar(
                             if (!hasText) {
                                 Text(
                                     text = if (forceNewBuild) {
-                                        "Describe the app to scaffold & generate..."
+                                        "Describe the Android app to scaffold & generate..."
                                     } else {
-                                        "Describe an app to build, or ask to edit code..."
+                                        "Describe an Android app to build, or ask to edit code..."
                                     },
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1516,7 +1757,7 @@ private fun ChatComposerBar(
     if (showFrameworkPicker) {
         AlertDialog(
             onDismissRequest = { showFrameworkPicker = false },
-            title = { Text("Target Tech Stack") },
+            title = { Text("Target Android Stack") },
             text = {
                 Column(
                     modifier = Modifier
@@ -1526,7 +1767,7 @@ private fun ChatComposerBar(
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     Text(
-                        "Pick a specific target stack for your next build, or keep Auto to detect from your prompt.",
+                        "Pick a native Android stack for your next build, or keep Auto (Kotlin + Compose default).",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
@@ -1536,35 +1777,28 @@ private fun ChatComposerBar(
                             onSelectFramework(null)
                             showFrameworkPicker = false
                         },
-                        label = { Text("Auto (Detect from prompt)") },
+                        label = { Text("Auto (Kotlin + Compose default)") },
                         modifier = Modifier.testTag("framework_option_auto")
                     )
-                    FrameworkCategory.entries.forEach { category ->
-                        val items = remember(category) {
-                            FrameworkType.entries.filter { it.category == category }
-                        }
-                        if (items.isNotEmpty()) {
-                            Text(
-                                text = category.label,
-                                style = MaterialTheme.typography.labelMedium,
-                                color = ElectricCyan
+                    Text(
+                        text = FrameworkCategory.ANDROID.label,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = ElectricCyan
+                    )
+                    FlowRow(
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        FrameworkType.androidOnlyFrameworks.forEach { fw ->
+                            FilterChip(
+                                selected = preferredFramework == fw,
+                                onClick = {
+                                    onSelectFramework(fw)
+                                    showFrameworkPicker = false
+                                },
+                                label = { Text(fw.displayName, maxLines = 1) },
+                                modifier = Modifier.testTag("framework_option_${fw.id}")
                             )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                items.forEach { fw ->
-                                    FilterChip(
-                                        selected = preferredFramework == fw,
-                                        onClick = {
-                                            onSelectFramework(fw)
-                                            showFrameworkPicker = false
-                                        },
-                                        label = { Text(fw.displayName, maxLines = 1) },
-                                        modifier = Modifier.testTag("framework_option_${fw.id}")
-                                    )
-                                }
-                            }
                         }
                     }
                 }

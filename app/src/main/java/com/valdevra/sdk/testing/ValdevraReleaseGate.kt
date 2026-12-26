@@ -105,6 +105,7 @@ object ValdevraReleaseGate {
         """android\.permission\.(?:READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE|READ_MEDIA_IMAGES|READ_MEDIA_VIDEO|MANAGE_EXTERNAL_STORAGE)"""
     )
     private val cleartextRegex = Regex("""android:usesCleartextTraffic\s*=\s*"true"""", RegexOption.IGNORE_CASE)
+    private val debuggableRegex = Regex("""android:debuggable\s*=\s*"true"""", RegexOption.IGNORE_CASE)
 
     /**
      * Computes a deterministic short SHA-256 fingerprint across all workspace source paths and contents.
@@ -216,6 +217,14 @@ object ValdevraReleaseGate {
                 passed = qg.checks.firstOrNull { it.id == "manifest_exported_hygiene" }?.passed == true,
                 detail = qg.checks.firstOrNull { it.id == "manifest_exported_hygiene" }?.evidence
                     ?: "No manifest checked.",
+                required = true
+            ),
+            PlayReadinessItem(
+                id = "not_debuggable",
+                title = "Release manifest is non-debuggable",
+                passed = !debuggableRegex.containsMatchIn(manifest),
+                detail = if (!debuggableRegex.containsMatchIn(manifest)) "No android:debuggable=\"true\" override detected."
+                else "Remove android:debuggable=\"true\" from AndroidManifest.xml before release.",
                 required = true
             )
         )

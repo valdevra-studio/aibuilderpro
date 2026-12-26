@@ -113,6 +113,8 @@ import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.IndigoSpark
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.RoseError
+import com.valdevra.sdk.codegen.ValdevraZeroTokenEngine
+import com.valdevra.sdk.diagnostics.ValdevraErrorAnalyzer
 import com.valdevra.sdk.preview.PreviewDevicePreset
 import com.valdevra.sdk.preview.PreviewInspectionReport
 import com.valdevra.sdk.preview.PreviewWorkflowStage
@@ -1296,6 +1298,13 @@ fun PreviewScreen(
                                     if (diagnostics.isEmpty()) {
                                         Text("All ${bp?.totalFiles ?: 0} workspace files passed syntax & security checks.", style = MaterialTheme.typography.bodySmall)
                                     } else {
+                                        val analyzedHints = remember(diagnostics) {
+                                            val rawLog = diagnostics
+                                                .filter { it.severity == DiagnosticSeverity.ERROR }
+                                                .take(10)
+                                                .joinToString("\n") { "e: ${it.filePath}:${it.line}:1 ${it.message}" }
+                                            if (rawLog.isNotBlank()) ValdevraErrorAnalyzer.analyze(rawLog) else emptyList()
+                                        }
                                         diagnostics.take(15).forEach { d ->
                                             Text(
                                                 text = "${d.severity.name}: ${d.filePath}:${d.line} — ${d.message}",
@@ -1307,6 +1316,53 @@ fun PreviewScreen(
                                                     .clickable { onOpenFileInEditor(d.filePath, d.line) }
                                                     .padding(vertical = 2.dp)
                                             )
+                                        }
+                                        if (analyzedHints.isNotEmpty()) {
+                                            Spacer(Modifier.height(6.dp))
+                                            Text(
+                                                text = "Root-Cause Hints",
+                                                style = MaterialTheme.typography.labelLarge,
+                                                color = ElectricCyan
+                                            )
+                                            analyzedHints.take(4).forEach { hint ->
+                                                Text(
+                                                    text = "• [${hint.category.label}] ${hint.suggestedFix}",
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                                                )
+                                            }
+                                            Spacer(Modifier.height(6.dp))
+                                            OutlinedButton(
+                                                onClick = {
+                                                    scope.launch {
+                                                        val projectName = project?.name?.takeIf { it.isNotBlank() } ?: projectId
+                                                        val paths = storage.listSourcePaths(projectId).take(160)
+                                                        val snapshot = withContext(Dispatchers.IO) {
+                                                            buildMap {
+                                                                paths.forEach { rel ->
+                                                                    runCatching { storage.readFile(projectId, rel, maxChars = 60_000) }
+                                                                        .getOrNull()
+                                                                        ?.let { put(rel, it) }
+                                                                }
+                                                            }
+                                                        }
+                                                        val patch = ValdevraZeroTokenEngine.repairWorkspace(projectName, snapshot)
+                                                        withContext(Dispatchers.IO) {
+                                                            patch.filesToWrite.forEach { (p, content) ->
+                                                                storage.writeFile(projectId, p, content, saveHistorySnapshot = true)
+                                                            }
+                                                        }
+                                                        refreshNonce++
+                                                        snackbarHostState.showSnackbar(
+                                                            if (patch.totalChanges == 0) "No deterministic zero-token repairs needed."
+                                                            else "Zero-token repair updated ${patch.totalChanges} file(s)."
+                                                        )
+                                                    }
+                                                },
+                                                modifier = Modifier.testTag("preview_zero_token_repair_button")
+                                            ) {
+                                                Text("Zero-Token Auto-Repair")
+                                            }
                                         }
                                     }
                                 }
@@ -1449,6 +1505,13 @@ private fun RecordExternalEvidenceDialog(
                 ) {
                     Checkbox(checked = installVerified, onCheckedChange = { installVerified = it })
                     Text("Device install & launch verified", style = MaterialTheme.typography.bodySmall)
+                }
+                if (!buildSucceeded && (testsPassed || signedArtifact || installVerified)) {
+                    Text(
+                        text = "Note: BUILD_VERIFIED must pass before TEST_VERIFIED or RELEASE_READY can advance.",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = AmberWarning
+                    )
                 }
             }
         },

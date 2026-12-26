@@ -28,7 +28,11 @@ data class AiRequest(
 )
 
 sealed interface AiStreamEvent {
-    data class Delta(val text: String) : AiStreamEvent
+    data class Delta(
+        val text: String,
+        val progressPercent: Int? = null,
+        val estimatedTokens: Int = 0
+    ) : AiStreamEvent
     data class Completed(
         val fullText: String,
         val promptTokens: Int,
@@ -37,6 +41,27 @@ sealed interface AiStreamEvent {
         val providerUsed: AiProviderType,
         val isVerifiedUsage: Boolean = false
     ) : AiStreamEvent
+}
+
+/**
+ * Estimates a smooth real-time generation percentage (1..98%) from tokens generated so far
+ * against the request's expected output budget, snapping to 100% only on Completed.
+ */
+fun estimateGenerationPercent(
+    estimatedTokens: Int,
+    maxTokens: Int,
+    jsonMode: Boolean = false,
+    taskTag: String? = null
+): Int {
+    if (estimatedTokens <= 0) return 1
+    val targetTokens = when {
+        jsonMode -> maxTokens.coerceIn(512, 2400)
+        taskTag == "chat" -> maxTokens.coerceIn(256, 750)
+        taskTag == "idea_discovery" -> 420
+        else -> maxTokens.coerceIn(512, 1600)
+    }.toDouble()
+    val ratio = 1.0 - kotlin.math.exp(-estimatedTokens.toDouble() / (targetTokens * 0.45))
+    return (ratio * 96.0).toInt().coerceIn(3, 98)
 }
 
 data class DiscoveredModel(

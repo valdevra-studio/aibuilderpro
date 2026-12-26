@@ -81,6 +81,7 @@ class UnifiedAiEngine(
         val isOnline = hardwareMonitor.isOnline.value
         val startMs = System.currentTimeMillis()
         val savedSettings = runCatching { settingsPrefs?.settings?.first() }.getOrNull()
+        val liteRtConfig = savedSettings?.liteRtSettings ?: com.example.core.common.LiteRtSettings.BEST_AGENT_CODING
         val configuredRequest = if (savedSettings != null) {
             val mergedSys = listOf(request.systemInstruction.trim(), savedSettings.customSystemPrompt.trim())
                 .filter { it.isNotEmpty() }
@@ -94,7 +95,7 @@ class UnifiedAiEngine(
                 request.copy(
                     systemInstruction = mergedSys,
                     temperature = if (request.jsonMode) {
-                        minOf(savedSettings.modelTemperature.toDouble(), 0.3)
+                        minOf(savedSettings.modelTemperature.toDouble(), 0.25)
                     } else {
                         savedSettings.modelTemperature.toDouble()
                     },
@@ -110,7 +111,7 @@ class UnifiedAiEngine(
 
         suspend fun runOffline(): AiStreamEvent.Completed {
             var completed: AiStreamEvent.Completed? = null
-            offlineEngine.streamGenerate(configuredRequest, profile).collect { evt ->
+            offlineEngine.streamGenerate(configuredRequest, profile, liteRtConfig).collect { evt ->
                 emit(evt)
                 if (evt is AiStreamEvent.Completed) completed = evt
             }
@@ -136,6 +137,11 @@ class UnifiedAiEngine(
         try {
             val result = if (provider == AiProviderType.LITERT_OFFLINE || (!isOnline && autoFallback && offlineEngine.state.value.isLoaded)) {
                 if (provider != AiProviderType.LITERT_OFFLINE) fallbackFrom = provider.id
+                if (provider == AiProviderType.LITERT_OFFLINE && !offlineEngine.state.value.isLoaded) {
+                    throw IllegalStateException(
+                        "LiteRT-LM offline model is not loaded yet. Download & load a model in Settings → Offline AI, or add an API key in Settings → Cloud AI."
+                    )
+                }
                 runOffline()
             } else {
                 if (!isOnline) {
@@ -270,7 +276,7 @@ class UnifiedAiEngine(
                 provider = provider,
                 modelId = chosenModel,
                 latencyMs = System.currentTimeMillis() - startMs,
-                message = if (loaded) "Offline LiteRT-LM engine ready" else "No local .litertlm model loaded"
+                message = if (loaded) "Offline LiteRT-LM engine ready" else "No local .litertlm / .task model loaded"
             )
         }
         if (!hardwareMonitor.isOnline.value) {
