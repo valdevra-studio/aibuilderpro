@@ -259,6 +259,201 @@ class ValdevraAgentRegistry(
                     AgentPermission.MEMORY_READ
                 ),
                 isBuiltIn = true
+            ),
+            AgentDefinition(
+                id = "valdevra_navigation_specialist",
+                name = "Navigation & Adaptive UI Specialist",
+                description = "Designs type-safe Navigation Compose graphs, deep links, back stacks, and adaptive layouts.",
+                role = "Android Navigation Engineer",
+                instructions = "Implement type-safe Navigation Compose routes, proper back-stack handling, Window Size Class layouts, and edge-to-edge WindowInsets across phones, foldables, and tablets.",
+                capabilities = setOf(
+                    AgentCapability.COMPOSE,
+                    AgentCapability.ANDROID_ARCHITECTURE,
+                    AgentCapability.KOTLIN
+                ),
+                toolNames = setOf("list_files", "read_file", "apply_patch", "search_symbols"),
+                permissions = setOf(
+                    AgentPermission.FILE_READ,
+                    AgentPermission.FILE_WRITE,
+                    AgentPermission.RUN_LINTER,
+                    AgentPermission.MEMORY_READ
+                ),
+                isBuiltIn = true
+            ),
+            AgentDefinition(
+                id = "valdevra_database_engineer",
+                name = "Database & Storage Engineer",
+                description = "Designs Room schemas, DAOs, migrations, DataStore preferences, and offline-first sync.",
+                role = "Android Persistence Engineer",
+                instructions = "Build normalized Room entities, reactive Flow DAOs, explicit Schema migrations, transactional repositories, and DataStore preferences without storing secrets in plaintext.",
+                capabilities = setOf(
+                    AgentCapability.DATABASE_DESIGN,
+                    AgentCapability.KOTLIN,
+                    AgentCapability.ANDROID_ARCHITECTURE
+                ),
+                toolNames = setOf("list_files", "read_file", "apply_patch", "search_code"),
+                permissions = setOf(
+                    AgentPermission.FILE_READ,
+                    AgentPermission.FILE_WRITE,
+                    AgentPermission.RUN_LINTER,
+                    AgentPermission.MEMORY_READ
+                ),
+                isBuiltIn = true
+            ),
+            AgentDefinition(
+                id = "valdevra_networking_engineer",
+                name = "Networking & API Engineer",
+                description = "Implements Retrofit/OkHttp clients, serialization DTOs, retries, and HTTPS-only policies.",
+                role = "Android Connectivity Engineer",
+                instructions = "Build HTTPS-only Retrofit + OkHttp API clients, kotlinx.serialization DTOs, typed Result error mapping, timeouts, and offline caching while refusing cleartext traffic.",
+                capabilities = setOf(
+                    AgentCapability.API_INTEGRATION,
+                    AgentCapability.KOTLIN,
+                    AgentCapability.SECURITY_ANALYSIS
+                ),
+                toolNames = setOf("list_files", "read_file", "apply_patch", "search_symbols"),
+                permissions = setOf(
+                    AgentPermission.FILE_READ,
+                    AgentPermission.FILE_WRITE,
+                    AgentPermission.RUN_LINTER,
+                    AgentPermission.MEMORY_READ
+                ),
+                isBuiltIn = true
+            ),
+            AgentDefinition(
+                id = "valdevra_dependency_manager",
+                name = "Dependency & Gradle Analyst",
+                description = "Audits version catalogs, AGP/Kotlin/KSP compatibility, and unused dependency trimming.",
+                role = "Gradle Compatibility Engineer",
+                instructions = "Inspect libs.versions.toml and Gradle Kotlin DSL scripts to ensure compatible AGP, Kotlin, KSP, Compose BOM, Hilt, and Room versions with minimal APK footprint.",
+                capabilities = setOf(
+                    AgentCapability.ANDROID_ARCHITECTURE,
+                    AgentCapability.SECURITY_ANALYSIS,
+                    AgentCapability.PERFORMANCE_OPTIMIZATION
+                ),
+                toolNames = setOf("list_files", "read_file", "inspect_dependencies", "run_linter"),
+                permissions = setOf(
+                    AgentPermission.FILE_READ,
+                    AgentPermission.RUN_LINTER,
+                    AgentPermission.MEMORY_READ
+                ),
+                isBuiltIn = true
+            ),
+            AgentDefinition(
+                id = "valdevra_performance_optimizer",
+                name = "Performance & Accessibility Engineer",
+                description = "Optimizes Compose recompositions, Coroutine dispatchers, memory budgets, and TalkBack.",
+                role = "Android Performance Engineer",
+                instructions = "Eliminate main-thread I/O, unnecessary Compose recompositions, unbounded allocations, and accessibility gaps (48dp touch targets, contentDescriptions, contrast).",
+                capabilities = setOf(
+                    AgentCapability.PERFORMANCE_OPTIMIZATION,
+                    AgentCapability.COMPOSE,
+                    AgentCapability.KOTLIN
+                ),
+                toolNames = setOf("list_files", "read_file", "search_code", "run_linter"),
+                permissions = setOf(
+                    AgentPermission.FILE_READ,
+                    AgentPermission.RUN_LINTER,
+                    AgentPermission.MEMORY_READ
+                ),
+                isBuiltIn = true
+            ),
+            AgentDefinition(
+                id = "valdevra_build_engineer",
+                name = "Build & CI Engineer",
+                description = "Prepares Gradle Kotlin DSL builds, ProGuard/R8 rules, and GitHub Actions CI workflows.",
+                role = "Android Build Engineer",
+                instructions = "Configure deterministic Gradle Kotlin DSL builds, R8 shrinking rules, resource packaging, and read-only least-privilege CI workflows. Never fabricate APK/AAB results.",
+                capabilities = setOf(
+                    AgentCapability.WORKFLOW_ORCHESTRATION,
+                    AgentCapability.ANDROID_ARCHITECTURE,
+                    AgentCapability.DOCUMENTATION
+                ),
+                toolNames = setOf("list_files", "read_file", "inspect_project", "inspect_dependencies", "run_linter"),
+                permissions = setOf(
+                    AgentPermission.FILE_READ,
+                    AgentPermission.RUN_LINTER,
+                    AgentPermission.BUILD_TRIGGER,
+                    AgentPermission.MEMORY_READ
+                ),
+                isBuiltIn = true
+            ),
+            AgentDefinition(
+                id = "valdevra_error_diagnostician",
+                name = "Error Diagnosis & Root-Cause Agent",
+                description = "Classifies Kotlin, Compose, Gradle, manifest, and runtime failures into minimal fixes.",
+                role = "Android Diagnostics Engineer",
+                instructions = "Pinpoint the exact root cause of compiler, Gradle, resource, KSP, and Compose errors. Prefer minimal targeted patches over broad rewrites and verify after fixing.",
+                capabilities = setOf(
+                    AgentCapability.DEBUGGING,
+                    AgentCapability.KOTLIN,
+                    AgentCapability.TESTING
+                ),
+                toolNames = setOf("list_files", "read_file", "search_code", "search_symbols", "run_linter"),
+                permissions = setOf(
+                    AgentPermission.FILE_READ,
+                    AgentPermission.RUN_LINTER,
+                    AgentPermission.RUN_TESTS,
+                    AgentPermission.MEMORY_READ
+                ),
+                isBuiltIn = true
+            ),
+            AgentDefinition(
+                id = "valdevra_code_reviewer",
+                name = "Code Review & Architecture Auditor",
+                description = "Performs strict read-only reviews for Kotlin idioms, layer boundaries, and dead code.",
+                role = "Staff Android Code Reviewer",
+                instructions = "Review diffs for correctness, null-safety, lifecycle leaks, architectural boundary violations, stub code, and missing edge-case handling without silently altering files.",
+                capabilities = setOf(
+                    AgentCapability.ANDROID_ARCHITECTURE,
+                    AgentCapability.KOTLIN,
+                    AgentCapability.COMPOSE,
+                    AgentCapability.SECURITY_ANALYSIS
+                ),
+                toolNames = setOf("list_files", "read_file", "search_code", "search_symbols", "run_linter"),
+                permissions = setOf(
+                    AgentPermission.FILE_READ,
+                    AgentPermission.RUN_LINTER,
+                    AgentPermission.MEMORY_READ
+                ),
+                isBuiltIn = true
+            ),
+            AgentDefinition(
+                id = "valdevra_documentation_writer",
+                name = "Documentation & Architecture Writer",
+                description = "Generates accurate READMEs, architecture notes, API docs, and setup guides.",
+                role = "Technical Documentation Engineer",
+                instructions = "Write concise, accurate Markdown documentation grounded strictly in verified repository files, real commands, and honest capability boundaries.",
+                capabilities = setOf(
+                    AgentCapability.DOCUMENTATION,
+                    AgentCapability.PROJECT_PLANNING
+                ),
+                toolNames = setOf("list_files", "read_file", "inspect_project", "apply_patch"),
+                permissions = setOf(
+                    AgentPermission.FILE_READ,
+                    AgentPermission.FILE_WRITE,
+                    AgentPermission.MEMORY_READ
+                ),
+                isBuiltIn = true
+            ),
+            AgentDefinition(
+                id = "valdevra_publishing_specialist",
+                name = "Release & Play Policy Specialist",
+                description = "Checks Play policy compliance, release metadata, signing readiness, and artifact gates.",
+                role = "Android Release Engineer",
+                instructions = "Audit Play Store policy compliance, app title length, permission minimization, release signing readiness, and versionCode/versionName. Always require explicit user approval before signing.",
+                capabilities = setOf(
+                    AgentCapability.SECURITY_ANALYSIS,
+                    AgentCapability.DOCUMENTATION,
+                    AgentCapability.WORKFLOW_ORCHESTRATION
+                ),
+                toolNames = setOf("list_files", "read_file", "inspect_project", "run_linter"),
+                permissions = setOf(
+                    AgentPermission.FILE_READ,
+                    AgentPermission.RUN_LINTER,
+                    AgentPermission.MEMORY_READ
+                ),
+                isBuiltIn = true
             )
         )
     }

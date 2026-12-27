@@ -146,7 +146,8 @@ object ValdevraAndroidProjectSynthesizer {
 
     fun completeProjectSkeleton(
         projectName: String,
-        existingFiles: Map<String, String>
+        existingFiles: Map<String, String>,
+        minSdk: Int = 24
     ): SkeletonCompletionResult {
         val normalized = existingFiles.entries.associate { (k, v) ->
             k.replace('\\', '/').trim().trimStart('/') to v
@@ -306,7 +307,8 @@ object ValdevraAndroidProjectSynthesizer {
             filesToWrite[appGradlePath] = generateAppBuildGradle(
                 pkg = detectedPkg,
                 usesCompose = usesCompose,
-                matchedDeps = matchedDeps
+                matchedDeps = matchedDeps,
+                minSdk = minSdk
             )
             if (existingAppGradle == null) added.add(appGradlePath) else updated.add(appGradlePath)
         } else {
@@ -546,7 +548,8 @@ object ValdevraAndroidProjectSynthesizer {
     private fun generateAppBuildGradle(
         pkg: String,
         usesCompose: Boolean,
-        matchedDeps: List<DependencyRule>
+        matchedDeps: List<DependencyRule>,
+        minSdk: Int = 24
     ): String = buildString {
         appendLine("plugins {")
         appendLine("""    id("com.android.application")""")
@@ -568,7 +571,7 @@ object ValdevraAndroidProjectSynthesizer {
         appendLine()
         appendLine("    defaultConfig {")
         appendLine("""        applicationId = "$pkg"""")
-        appendLine("        minSdk = 24")
+        appendLine("        minSdk = ${minSdk.coerceIn(24, 36)}")
         appendLine("        targetSdk = 36")
         appendLine("        versionCode = 1")
         appendLine("""        versionName = "1.0"""")

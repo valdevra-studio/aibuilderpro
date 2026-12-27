@@ -6,10 +6,15 @@ import android.speech.RecognizerIntent
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateContentSize
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -57,7 +62,9 @@ import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
 import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.History
+import androidx.compose.material.icons.outlined.Info
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Info
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Menu
@@ -96,6 +103,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
@@ -304,6 +312,10 @@ fun ChatScreen(
         (activeContinuousSession != null && isContinuousRunning) ||
         liveProgress.status == GenerationStatus.RUNNING ||
         liveProgress.status == GenerationStatus.PAUSED
+    val isProjectLoading = (activeContinuousSession != null && isContinuousRunning) ||
+        liveProgress.status == GenerationStatus.RUNNING ||
+        uiState.isStreaming
+    var showProjectLoadingBlock by rememberSaveable { mutableStateOf(false) }
 
     val listState = rememberLazyListState()
     val snackbarHostState = remember { SnackbarHostState() }
@@ -379,6 +391,9 @@ fun ChatScreen(
                 loopGenerationEnabled = settings.loopGenerationEnabled,
                 backgroundBuildsCount = backgroundBuildsCount,
                 activeGenerationPercent = activeGenPercent,
+                isProjectBlockExpanded = showProjectLoadingBlock,
+                isProjectLoading = isProjectLoading,
+                onToggleProjectBlockClick = { showProjectLoadingBlock = !showProjectLoadingBlock },
                 onOpenWorkspaceHub = onOpenWorkspaceHub,
                 onSelectProjectClick = { showProjectSheet = true },
                 onSelectProviderClick = { showProviderSheet = true },
@@ -441,6 +456,84 @@ fun ChatScreen(
                     .widthIn(max = 820.dp)
                     .align(Alignment.TopCenter)
             ) {
+                AnimatedVisibility(
+                    visible = showProjectLoadingBlock,
+                    enter = expandVertically(animationSpec = spring()) + fadeIn(animationSpec = tween(180)),
+                    exit = shrinkVertically(animationSpec = spring()) + fadeOut(animationSpec = tween(150))
+                ) {
+                    if (showStickyProjectBlock) {
+                        ActiveProjectBlockCard(
+                            project = activeProject,
+                            projectNameFallback = liveProgress.projectName.ifBlank {
+                                activeContinuousSession?.projectName.orEmpty()
+                            },
+                            buildPercent = stickyBuildPercent,
+                            buildStatus = stickyBuildStatus,
+                            currentOperation = stickyOperation,
+                            currentFile = stickyCurrentFile,
+                            activePhaseTitle = stickyActivePhaseTitle,
+                            tokensGenerated = stickyTokensGenerated,
+                            filesCreated = stickyFilesCreated,
+                            filesModified = stickyFilesModified,
+                            totalFiles = stickyTotalFiles,
+                            errorCount = stickyErrors,
+                            warningCount = stickyWarnings,
+                            qualityScore = stickyQuality,
+                            modelLabel = stickyModelLabel,
+                            restorePointsCount = restorePoints.size,
+                            canPreview = storage != null && !previewProjectId.isNullOrBlank(),
+                            canRestore = activeProject != null,
+                            onOpenFullPreview = { showFullScreenPreview = true },
+                            onOpenRestorePoints = { showRestorePointsSheet = true },
+                            onOpenFiles = {
+                                if (!previewProjectId.isNullOrBlank()) {
+                                    onOpenProjectFiles(previewProjectId)
+                                }
+                            },
+                            onOpenStudio = {
+                                if (!previewProjectId.isNullOrBlank()) {
+                                    onOpenCodeEditor(previewProjectId)
+                                }
+                            },
+                            onQuickImprove = { prompt -> viewModel.sendMessage(prompt) }
+                        )
+                    } else {
+                        Surface(
+                            shape = RoundedCornerShape(14.dp),
+                            color = MaterialTheme.colorScheme.surfaceContainerLow,
+                            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .testTag("empty_project_loading_block_card")
+                        ) {
+                            Row(
+                                modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Rounded.Info,
+                                    contentDescription = null,
+                                    tint = ElectricCyan,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = "No active project loaded",
+                                        style = MaterialTheme.typography.titleSmall
+                                    )
+                                    Text(
+                                        text = "Select a project or start a build to inspect live loading status here.",
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+
                 uiState.errorBanner?.let { err ->
                     Surface(
                         color = MaterialTheme.colorScheme.errorContainer,
@@ -514,43 +607,6 @@ fun ChatScreen(
                     }
                 }
 
-                if (showStickyProjectBlock) {
-                    ActiveProjectBlockCard(
-                        project = activeProject,
-                        projectNameFallback = liveProgress.projectName.ifBlank {
-                            activeContinuousSession?.projectName.orEmpty()
-                        },
-                        buildPercent = stickyBuildPercent,
-                        buildStatus = stickyBuildStatus,
-                        currentOperation = stickyOperation,
-                        currentFile = stickyCurrentFile,
-                        activePhaseTitle = stickyActivePhaseTitle,
-                        tokensGenerated = stickyTokensGenerated,
-                        filesCreated = stickyFilesCreated,
-                        filesModified = stickyFilesModified,
-                        totalFiles = stickyTotalFiles,
-                        errorCount = stickyErrors,
-                        warningCount = stickyWarnings,
-                        qualityScore = stickyQuality,
-                        modelLabel = stickyModelLabel,
-                        restorePointsCount = restorePoints.size,
-                        canPreview = storage != null && !previewProjectId.isNullOrBlank(),
-                        canRestore = activeProject != null,
-                        onOpenFullPreview = { showFullScreenPreview = true },
-                        onOpenRestorePoints = { showRestorePointsSheet = true },
-                        onOpenFiles = {
-                            if (!previewProjectId.isNullOrBlank()) {
-                                onOpenProjectFiles(previewProjectId)
-                            }
-                        },
-                        onOpenStudio = {
-                            if (!previewProjectId.isNullOrBlank()) {
-                                onOpenCodeEditor(previewProjectId)
-                            }
-                        },
-                        onQuickImprove = { prompt -> viewModel.sendMessage(prompt) }
-                    )
-                }
 
                 if (messages.isEmpty() && !uiState.isStreaming && activeContinuousSession == null) {
                     if (wizardState.isVisible) {
@@ -1181,6 +1237,9 @@ private fun StudioChatTopBar(
     loopGenerationEnabled: Boolean,
     backgroundBuildsCount: Int,
     activeGenerationPercent: Int = 0,
+    isProjectBlockExpanded: Boolean = false,
+    isProjectLoading: Boolean = false,
+    onToggleProjectBlockClick: () -> Unit = {},
     onOpenWorkspaceHub: () -> Unit,
     onSelectProjectClick: () -> Unit,
     onSelectProviderClick: () -> Unit,
@@ -1195,7 +1254,7 @@ private fun StudioChatTopBar(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
+                    .padding(horizontal = 2.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 IconButton(
@@ -1216,7 +1275,7 @@ private fun StudioChatTopBar(
                     shape = RoundedCornerShape(10.dp)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 7.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(
@@ -1257,7 +1316,48 @@ private fun StudioChatTopBar(
                     }
                 }
 
-                Spacer(Modifier.width(6.dp))
+                // Small icon button between project and model AI to toggle project loading block
+                IconButton(
+                    onClick = onToggleProjectBlockClick,
+                    modifier = Modifier.testTag("toggle_project_loading_block_button")
+                ) {
+                    Box(contentAlignment = Alignment.Center) {
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(RoundedCornerShape(8.dp))
+                                .background(
+                                    if (isProjectBlockExpanded) {
+                                        ElectricCyan.copy(alpha = 0.18f)
+                                    } else {
+                                        MaterialTheme.colorScheme.surfaceContainer
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            Icon(
+                                imageVector = if (isProjectBlockExpanded) Icons.Rounded.Info else Icons.Outlined.Info,
+                                contentDescription = if (isProjectBlockExpanded) "Hide project loading info" else "Show project loading info",
+                                tint = if (isProjectBlockExpanded || isProjectLoading) {
+                                    ElectricCyan
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
+                        if (isProjectLoading && !isProjectBlockExpanded) {
+                            Box(
+                                modifier = Modifier
+                                    .align(Alignment.TopEnd)
+                                    .size(6.dp)
+                                    .clip(CircleShape)
+                                    .background(ElectricCyan)
+                                    .testTag("project_loading_indicator_dot")
+                            )
+                        }
+                    }
+                }
 
                 // Online / Offline indicator
                 val statusOk = isOnline || offlineLoaded
@@ -1267,7 +1367,7 @@ private fun StudioChatTopBar(
                     modifier = Modifier.clickable(onClick = onSelectProviderClick)
                 ) {
                     Row(
-                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 6.dp),
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         Icon(

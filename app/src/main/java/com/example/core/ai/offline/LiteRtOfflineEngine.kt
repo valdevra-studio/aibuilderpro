@@ -72,7 +72,8 @@ data class InstalledOfflineModel(
     val absolutePath: String,
     val sizeBytes: Long,
     val compatibleWithDevice: Boolean,
-    val compatibilityNote: String
+    val compatibilityNote: String,
+    val sha256: String = ""
 )
 
 data class OfflineEngineState(
@@ -368,6 +369,42 @@ class LiteRtOfflineEngine(
         _state.update { it.copy(installedModels = list) }
     }
 
+    private fun computeFileSha256(file: File): String = runCatching {
+        val digest = java.security.MessageDigest.getInstance("SHA-256")
+        file.inputStream().use { input ->
+            val buf = ByteArray(65_536)
+            while (true) {
+                val read = input.read(buf)
+                if (read == -1) break
+                digest.update(buf, 0, read)
+            }
+        }
+        digest.digest().joinToString("") { "%02x".format(it) }
+    }.getOrDefault("")
+
+    fun currentFreeStorageBytes(): Long = hardwareMonitor.availableStorageBytes()
+
+    fun isOnWifiOrUnmetered(): Boolean = hardwareMonitor.isOnWifiOrUnmetered()
+
+    suspend fun verifyInstalledModelSha256(absolutePath: String): Result<String> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val file = File(absolutePath)
+                require(file.isFile) { "Model file no longer exists on disk." }
+                val hash = computeFileSha256(file)
+                require(hash.isNotBlank()) { "Failed to compute SHA-256 digest." }
+                _state.update { current ->
+                    current.copy(
+                        installedModels = current.installedModels.map { model ->
+                            if (model.absolutePath == absolutePath) model.copy(sha256 = hash) else model
+                        },
+                        statusMessage = "Verified ${file.name} (SHA-256: ${hash.take(12)}…)"
+                    )
+                }
+                hash
+            }
+        }
+
     suspend fun importModelStream(fileName: String, input: InputStream): Result<InstalledOfflineModel> =
         withContext(Dispatchers.IO) {
             runCatching {
@@ -377,22 +414,48 @@ class LiteRtOfflineEngine(
                 dst.outputStream().use { out ->
                     input.copyTo(out, bufferSize = 65_536)
                 }
+                val hash = computeFileSha256(dst)
                 refreshInstalledModels()
-                _state.value.installedModels.first { it.absolutePath == dst.absolutePath }
+                _state.value.installedModels.first { it.absolutePath == dst.absolutePath }.copy(sha256 = hash)
             }
         }
 
-    suspend fun downloadPreset(preset: OfflineModelPreset): Result<InstalledOfflineModel> =
+    suspend fun downloadPreset(
+        preset: OfflineModelPreset,
+        wifiOnly: Boolean = true,
+        expectedSha256: String? = null
+    ): Result<InstalledOfflineModel> =
         withContext(Dispatchers.IO) {
             runCatching {
+                if (!preset.downloadUrl.startsWith("https://", ignoreCase = true)) {
+                    throw IllegalStateException("Refused insecure download URL. Only https:// model downloads are permitted.")
+                }
+                if (wifiOnly && !hardwareMonitor.isOnWifiOrUnmetered()) {
+                    throw IllegalStateException(
+                        "Wi-Fi-only download policy is enabled. Connect to Wi-Fi/unmetered network or disable Wi-Fi-only in Settings."
+                    )
+                }
+                val freeBytes = hardwareMonitor.availableStorageBytes()
+                val requiredBytes = preset.sizeBytes + (256L * 1024L * 1024L)
+                if (freeBytes > 0L && freeBytes < requiredBytes) {
+                    val freeMb = freeBytes / (1024L * 1024L)
+                    val needMb = requiredBytes / (1024L * 1024L)
+                    throw IllegalStateException(
+                        "Insufficient free storage for ${preset.displayName} (${freeMb} MB free, ~${needMb} MB required)."
+                    )
+                }
+
                 val dst = File(storage.modelsRoot, preset.fileName)
                 val tmp = File(storage.modelsRoot, "${preset.fileName}.part")
+                val existingBytes = if (tmp.isFile && tmp.length() in 1L until preset.sizeBytes) tmp.length() else 0L
                 _state.update {
                     it.copy(
-                        downloadProgress = 0,
+                        downloadProgress = if (existingBytes > 0L) {
+                            ((existingBytes * 100L) / preset.sizeBytes.coerceAtLeast(1L)).toInt().coerceIn(0, 99)
+                        } else 0,
                         downloadingModelId = preset.id,
                         downloadingModelName = preset.displayName,
-                        downloadedBytes = 0L,
+                        downloadedBytes = existingBytes,
                         downloadTotalBytes = preset.sizeBytes,
                         error = null
                     )
@@ -400,13 +463,18 @@ class LiteRtOfflineEngine(
                 val req = Request.Builder()
                     .url(preset.downloadUrl)
                     .header("User-Agent", "AIBuilderPro-LiteRT/1.0")
+                    .apply {
+                        if (existingBytes > 0L) {
+                            header("Range", "bytes=$existingBytes-")
+                        }
+                    }
                     .get()
                     .build()
                 val call = downloadClient.newCall(req)
                 activeDownloadCall = call
 
                 call.execute().use { resp ->
-                    if (!resp.isSuccessful) {
+                    if (!resp.isSuccessful && resp.code != 206) {
                         val hint = when (resp.code) {
                             401, 403 -> "Repository requires Hugging Face access. Tap Repo to download manually and use Import."
                             404 -> "File moved in repository. Tap Repo to download the latest .litertlm/.task file and use Import."
@@ -415,12 +483,18 @@ class LiteRtOfflineEngine(
                         throw IllegalStateException("Download failed ($hint)")
                     }
                     val body = resp.body ?: throw IllegalStateException("Empty download response")
-                    val total = body.contentLength().takeIf { it > 0 } ?: preset.sizeBytes
-                    var downloaded = 0L
+                    val resumed = resp.code == 206 && existingBytes > 0L
+                    val contentLen = body.contentLength()
+                    val total = when {
+                        resumed && contentLen > 0L -> existingBytes + contentLen
+                        contentLen > 0L -> contentLen
+                        else -> preset.sizeBytes
+                    }
+                    var downloaded = if (resumed) existingBytes else 0L
                     var lastEmittedPct = -1
-                    _state.update { it.copy(downloadTotalBytes = total) }
+                    _state.update { it.copy(downloadTotalBytes = total, downloadedBytes = downloaded) }
                     body.byteStream().use { input ->
-                        tmp.outputStream().use { output ->
+                        java.io.FileOutputStream(tmp, resumed).use { output ->
                             val buf = ByteArray(65_536)
                             while (true) {
                                 val read = input.read(buf)
@@ -443,6 +517,12 @@ class LiteRtOfflineEngine(
                     }
                 }
 
+                val actualSha = computeFileSha256(tmp)
+                if (!expectedSha256.isNullOrBlank() && !actualSha.equals(expectedSha256.trim(), ignoreCase = true)) {
+                    tmp.delete()
+                    throw IllegalStateException("Downloaded model failed SHA-256 integrity verification and was removed.")
+                }
+
                 if (dst.exists()) dst.delete()
                 if (!tmp.renameTo(dst)) {
                     tmp.copyTo(dst, overwrite = true)
@@ -456,11 +536,11 @@ class LiteRtOfflineEngine(
                         downloadingModelName = null,
                         downloadedBytes = 0L,
                         downloadTotalBytes = 0L,
-                        statusMessage = "Downloaded ${preset.displayName}"
+                        statusMessage = "Downloaded ${preset.displayName} (SHA-256: ${actualSha.take(12)}…)"
                     )
                 }
                 refreshInstalledModels()
-                _state.value.installedModels.first { it.absolutePath == dst.absolutePath }
+                _state.value.installedModels.first { it.absolutePath == dst.absolutePath }.copy(sha256 = actualSha)
             }.onFailure { err ->
                 activeDownloadCall = null
                 _state.update {

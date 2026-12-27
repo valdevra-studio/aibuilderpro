@@ -39,18 +39,24 @@ class StaticAnalyzer(private val storage: WorkspaceStorage) {
             val ignorePatterns = storage.readGitIgnorePatterns(projectId)
             val diagnostics = mutableListOf<BuildDiagnostic>()
 
-            root.walkTopDown()
-                .filter {
-                    it.isFile &&
-                        !it.path.contains(".aibuilder_") &&
-                        it.length() < 500_000L &&
-                        !storage.isIgnoredPath(it.relativeTo(root).path.replace(File.separatorChar, '/'), ignorePatterns)
-                }
-                .forEach { file ->
-                    val rel = file.relativeTo(root).path.replace(File.separatorChar, '/')
-                    val content = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return@forEach
-                    diagnostics.addAll(analyzeFileContent(rel, content))
-                }
+            try {
+                if (!root.isDirectory) return@withContext emptyList()
+                root.walkTopDown()
+                    .filter {
+                        it.isFile &&
+                            !it.path.contains(".aibuilder_") &&
+                            it.length() < 500_000L &&
+                            !storage.isIgnoredPath(it.relativeTo(root).path.replace(File.separatorChar, '/'), ignorePatterns)
+                    }
+                    .forEach { file ->
+                        val rel = file.relativeTo(root).path.replace(File.separatorChar, '/')
+                        val content = runCatching { file.readText(Charsets.UTF_8) }.getOrNull() ?: return@forEach
+                        diagnostics.addAll(analyzeFileContent(rel, content))
+                    }
+            } catch (_: AssertionError) {
+                // Project directory was removed concurrently while scanning.
+                return@withContext emptyList()
+            }
             diagnostics
         }
 

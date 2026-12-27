@@ -386,8 +386,9 @@ class AutonomousBuilderEngine(
     ): Int {
         if (framework != FrameworkType.KOTLIN_COMPOSE) return 0
         val sdk = valdevra ?: return 0
+        val vcimk = aiEngine.currentVcimkSettings()
         val result = runCatching {
-            sdk.completeAndroidProjectSkeleton(project.id, project.name)
+            sdk.completeAndroidProjectSkeleton(project.id, project.name, minSdk = vcimk.androidMinSdk)
         }.getOrNull() ?: return 0
         if (result.totalChanges > 0) {
             val total = storage.listSourcePaths(project.id).size
@@ -952,7 +953,10 @@ class AutonomousBuilderEngine(
             val buildMsg = when {
                 loopGenerationEnabled && errors.isEmpty() -> "Pro Verified ($completedPasses/$effectiveMaxPasses passes) • ${qualityReport.score}/100"
                 plan.framework.supportsLiveWebPreview -> "Executable web preview ready • ${qualityReport.score}/100"
-                remoteBuildUrl.isNotBlank() -> "Remote runner configured ($remoteBuildUrl)"
+                remoteBuildUrl.isNotBlank() && remoteBuildUrl.trim().startsWith("https://", ignoreCase = true) ->
+                    "Remote runner configured ($remoteBuildUrl)"
+                remoteBuildUrl.isNotBlank() ->
+                    "Remote runner blocked (HTTPS-only policy) • ${qualityReport.score}/100"
                 else -> "Validated (${qualityReport.score}/100) • Export ZIP or CI ready"
             }
             val commitMsg = if (loopGenerationEnabled) {
@@ -1853,7 +1857,10 @@ class AutonomousBuilderEngine(
 
             val buildMsg = when {
                 loopGenerationEnabled && errors.isEmpty() -> "Pro Verified ($completedPasses/$effectiveMaxPasses) • ${qualityReport.score}/100"
-                remoteBuildUrl.isNotBlank() -> "Remote runner configured • ${qualityReport.score}/100"
+                remoteBuildUrl.isNotBlank() && remoteBuildUrl.trim().startsWith("https://", ignoreCase = true) ->
+                    "Remote runner configured • ${qualityReport.score}/100"
+                remoteBuildUrl.isNotBlank() ->
+                    "Remote runner blocked (HTTPS-only policy) • ${qualityReport.score}/100"
                 else -> "Continued & Validated (${qualityReport.score}/100)"
             }
             repository.commitProject(project.id, "Continued autonomous build (${qualityReport.score}/100): ${project.name}")
@@ -1982,16 +1989,23 @@ class AutonomousBuilderEngine(
                 qualityReport = refreshedFix.second
             }
 
+            val vcimkLoop = aiEngine.currentVcimkSettings()
             val errors = diagnostics.filter { it.severity == DiagnosticSeverity.ERROR }
             if (errors.isNotEmpty()) {
-                appendLog(sessionKey, "[LOOP $pass/$maxPasses] Fixing ${errors.size} static/cross-file error(s)...")
-                repairStaticErrors(
-                    sessionKey, project, errors, provider, modelId, profile, autoFallback,
-                    dynamicFrameworkTemplatesEnabled = dynamicFrameworkTemplatesEnabled
-                )
-                val rechecked = runCombinedDiagnostics(project.id, plan.framework)
-                diagnostics = rechecked.first
-                qualityReport = rechecked.second
+                if (!vcimkLoop.autoRepairEnabled) {
+                    appendLog(sessionKey, "[SKIP] Auto-repair disabled in VCIM-K settings (${errors.size} error(s) left for manual review).")
+                } else if (pass > vcimkLoop.maxAutoRepairs.coerceIn(1, 5)) {
+                    appendLog(sessionKey, "[SKIP] Reached VCIM-K maxAutoRepairs limit (${vcimkLoop.maxAutoRepairs}).")
+                } else {
+                    appendLog(sessionKey, "[LOOP $pass/$maxPasses] Fixing ${errors.size} static/cross-file error(s)...")
+                    repairStaticErrors(
+                        sessionKey, project, errors, provider, modelId, profile, autoFallback,
+                        dynamicFrameworkTemplatesEnabled = dynamicFrameworkTemplatesEnabled
+                    )
+                    val rechecked = runCombinedDiagnostics(project.id, plan.framework)
+                    diagnostics = rechecked.first
+                    qualityReport = rechecked.second
+                }
             }
 
             val existingPaths = storage.listSourcePaths(project.id)
@@ -2024,26 +2038,31 @@ class AutonomousBuilderEngine(
                 isLowEndDevice = profile == ResourceProfile.LOW_END,
                 isProLoop = true
             )
-            val auditRaw = runCatching {
-                collectAiResponse(
-                    sessionKey = sessionKey,
-                    provider = provider,
-                    request = AiRequest(
-                        prompt = auditPrompt,
-                        systemInstruction = "You are a strict Pro-app QA architect. Output strictly valid JSON.",
-                        modelId = modelId,
-                        jsonMode = true,
-                        temperature = auditProfile?.planTemperature ?: 0.1,
-                        maxTokens = auditProfile?.planMaxTokens ?: 4096,
-                        freshContext = auditProfile?.useFreshOfflineContext ?: provider.isOffline,
-                        taskTag = "autonomous_audit",
-                        projectId = project.id
-                    ),
-                    profile = profile,
-                    autoFallback = autoFallback,
-                    respectRequestParams = auditProfile != null
-                )
-            }.getOrDefault("")
+            val auditRaw = if (!vcimkLoop.selfReviewEnabled) {
+                appendLog(sessionKey, "[SKIP] AI self-review audit disabled in VCIM-K settings.")
+                ""
+            } else {
+                runCatching {
+                    collectAiResponse(
+                        sessionKey = sessionKey,
+                        provider = provider,
+                        request = AiRequest(
+                            prompt = auditPrompt,
+                            systemInstruction = "You are a strict Pro-app QA architect. Output strictly valid JSON.",
+                            modelId = modelId,
+                            jsonMode = true,
+                            temperature = auditProfile?.planTemperature ?: 0.1,
+                            maxTokens = auditProfile?.planMaxTokens ?: 4096,
+                            freshContext = auditProfile?.useFreshOfflineContext ?: provider.isOffline,
+                            taskTag = "autonomous_audit",
+                            projectId = project.id
+                        ),
+                        profile = profile,
+                        autoFallback = autoFallback,
+                        respectRequestParams = auditProfile != null
+                    )
+                }.getOrDefault("")
+            }
 
             val audit = ProLoopVerifier.parseAuditResponse(auditRaw)
             val currentErrors = diagnostics.filter { it.severity == DiagnosticSeverity.ERROR }
@@ -2123,6 +2142,11 @@ class AutonomousBuilderEngine(
         autoFallback: Boolean,
         dynamicFrameworkTemplatesEnabled: Boolean = true
     ) {
+        val vcimk = aiEngine.currentVcimkSettings()
+        if (!vcimk.autoRepairEnabled) {
+            appendLog(sessionKey, "[SKIP] Auto-repair disabled in VCIM-K settings.")
+            return
+        }
         val framework = FrameworkType.fromId(project.frameworkId)
         val targetPaths = errors.map { it.filePath }.distinct().take(8)
         val neighborContext = indexer.buildContextForQuery(project.id, targetPaths.joinToString(" "), profile)

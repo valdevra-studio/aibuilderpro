@@ -52,6 +52,7 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -383,7 +384,8 @@ class ChatViewModel(
                     inlineStatusIsPositive = true
                 )
             }
-            val dlResult = aiEngine.offlineEngine.downloadPreset(preset)
+            val wifiOnly = settingsPrefs.settings.first().vcimkSettings.offlineDownloadWifiOnly
+            val dlResult = aiEngine.offlineEngine.downloadPreset(preset, wifiOnly = wifiOnly)
             dlResult.onSuccess { installed ->
                 loadInstalledOfflineModelInternal(installed, pending)
             }.onFailure { err ->

@@ -523,6 +523,8 @@ fun SettingsScreen(
                             valdevra = valdevra,
                             remoteBuildUrl = settings.remoteBuildServerUrl,
                             activeProjectId = resolvedActiveProjectId ?: settings.activeProjectId,
+                            settings = settings,
+                            settingsPrefs = settingsPrefs,
                             onOpenAgentBuilder = onOpenAgentBuilder,
                             onOpenWorkflowBuilder = onOpenWorkflowBuilder,
                             onOpenValdevraEcosystem = onOpenValdevraEcosystem,

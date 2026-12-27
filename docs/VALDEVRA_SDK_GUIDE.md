@@ -10,7 +10,9 @@ To keep Android builds fast and reliable in constrained environments, the SDK pa
 | --- | --- | --- |
 | `com.valdevra.sdk:valdevra-bom:1.0.0` | Platform BOM | Aligns all Valdevra SDK module versions |
 | `com.valdevra.sdk:valdevra-core` | `com.valdevra.sdk.core` | `ValdevraResult`, `AgentDefinition`, `ValdevraAgent.builder()`, `ValdevraSecurityPolicy`, test/evaluation schemas |
-| `com.valdevra.sdk:valdevra-agent` | `com.valdevra.sdk.agent` | `ValdevraAgentRegistry`, capability-based selection, versioning/rollback, JSON import/export, `ValdevraAgentEvaluator` (typed `outputSchema` checks & provider compatibility) |
+| `com.valdevra.sdk:valdevra-agent` | `com.valdevra.sdk.agent` | `ValdevraAgentRegistry` (14 built-in least-privilege VCIM-K Android engineering specialists), capability-based selection, versioning/rollback, JSON import/export, `ValdevraAgentEvaluator` (typed `outputSchema` checks & provider compatibility) |
+| `com.valdevra.sdk:valdevra-config` | `com.valdevra.sdk.config` | `ValdevraConfigurationCenter` & `ValdevraSettingsRegistry`: 44 VCIM-K setting schemas, validation, dependency resolution, `Session > Project > Global > System Default` priority, transactional apply with read-back verification, change history, and JSON import/export |
+| `com.valdevra.sdk:valdevra-intelligence` | `com.valdevra.sdk.intelligence` | `ValdevraKnowledgeEngine`: lightweight load-on-demand Kotlin/Android/Compose/Gradle/Architecture/Security/Testing/Release reference router with explicit `CURATED_RETRIEVAL_REFERENCE` provenance (not trained weights) and prompt budget caps |
 | `com.valdevra.sdk:valdevra-orchestration` | `com.valdevra.sdk.orchestration` | `ValdevraOrchestrator`, parallel wave execution, typed secret-redacted messages, customizable QA/security planning, delegation guards, deadlock detection, mid-wave token budgets, Markdown export |
 | `com.valdevra.sdk:valdevra-workflow` | `com.valdevra.sdk.workflow` | 24-node DAG model, node-pinned validator (dead ends, duplicate edges, loop caps, branch checks, workspace path safety), topological executor, conditional branching, bounded loops, approval gates, Quality Gate Test node, workflow cloning, JSON & Markdown export |
 | `com.valdevra.sdk:valdevra-memory` | `com.valdevra.sdk.memory` | Scoped memory (`AGENT`, `PROJECT`, `SESSION`, `TASK`, `PREFERENCE`, `ARCHITECTURE`, `DECISION`, `KNOWN_ISSUE`), relevance-ranked retrieval, scope clearing, TTL expiration, automatic secret rejection |
@@ -105,5 +107,6 @@ Every subsystem reports status honestly — generated projects stay at `GENERATE
 | On-Device Signed APK / AAB Compilation | Blocked by external runtime | Export ZIP to Android Studio or trigger HTTPS Remote CI webhook (`.github/workflows/android-ci.yml`) |
 | On-Device LiteRT-LM Local Inference | Partially implemented | Engine wired (`LiteRtOfflineEngine`); requires user-supplied/imported `.litertlm` model weights |
 | Independent Valdevra Model Weights Training | Not implemented in-app | Requires external GPU training cluster, licensed corpus, evaluation harness, and quantized export |
+| VCIM-K Configuration Center & Specialist Knowledge | Implemented | Exposed on `Valdevra.configurationCenter`, enforced in `UnifiedAiEngine`, `AutonomousBuilderEngine`, and `LiteRtOfflineEngine` (retrieval references, not trained weights) |
 | Maven Central Publication | Reference script only | Use `docs/valdevra-publishing.gradle.kts` with verified signing keys outside source control |
 

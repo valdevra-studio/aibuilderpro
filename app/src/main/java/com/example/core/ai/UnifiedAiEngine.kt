@@ -61,6 +61,10 @@ class UnifiedAiEngine(
         telemetryListener = listener
     }
 
+    suspend fun currentVcimkSettings(): com.example.core.common.VcimkSettings =
+        runCatching { settingsPrefs?.settings?.first()?.vcimkSettings }.getOrNull()
+            ?: com.example.core.common.VcimkSettings.DEFAULT_PROFILE
+
     private fun isTransientFreeApiError(message: String?): Boolean {
         val msg = message?.lowercase().orEmpty()
         return listOf(
@@ -81,9 +85,33 @@ class UnifiedAiEngine(
         val isOnline = hardwareMonitor.isOnline.value
         val startMs = System.currentTimeMillis()
         val savedSettings = runCatching { settingsPrefs?.settings?.first() }.getOrNull()
+        val vcimk = savedSettings?.vcimkSettings ?: com.example.core.common.VcimkSettings.DEFAULT_PROFILE
+        val timeoutMs = vcimk.providerTimeoutSeconds.coerceIn(15, 300) * 1000L
         val liteRtConfig = savedSettings?.liteRtSettings ?: com.example.core.common.LiteRtSettings.BEST_AGENT_CODING
+        val knowledgeContext = if (vcimk.knowledgeInjectionEnabled && !request.jsonMode) {
+            val taskText = request.prompt
+            com.valdevra.sdk.intelligence.ValdevraKnowledgeEngine.buildPromptContext(
+                taskPrompt = taskText,
+                reasoningLevel = vcimk.reasoningLevel.name,
+                architecturePattern = vcimk.androidArchitecture,
+                minSdk = vcimk.androidMinSdk,
+                database = vcimk.androidDatabase,
+                di = vcimk.androidDi,
+                networking = vcimk.androidNetworking,
+                codeQuality = vcimk.codeQualityTarget,
+                httpsOnly = vcimk.httpsOnlyPolicy,
+                planningEnabled = vcimk.planningEnabled,
+                maxChars = if (provider == AiProviderType.LITERT_OFFLINE) 700 else 1_600
+            )
+        } else {
+            ""
+        }
         val configuredRequest = if (savedSettings != null) {
-            val mergedSys = listOf(request.systemInstruction.trim(), savedSettings.customSystemPrompt.trim())
+            val mergedSys = listOf(
+                request.systemInstruction.trim(),
+                knowledgeContext,
+                savedSettings.customSystemPrompt.trim()
+            )
                 .filter { it.isNotEmpty() }
                 .joinToString("\n\n")
             if (respectRequestParams) {
@@ -109,16 +137,16 @@ class UnifiedAiEngine(
             request
         }
 
-        suspend fun runOffline(): AiStreamEvent.Completed {
+        suspend fun runOffline(): AiStreamEvent.Completed = withTimeout(timeoutMs) {
             var completed: AiStreamEvent.Completed? = null
             offlineEngine.streamGenerate(configuredRequest, profile, liteRtConfig).collect { evt ->
                 emit(evt)
                 if (evt is AiStreamEvent.Completed) completed = evt
             }
-            return completed ?: throw IllegalStateException("Offline inference completed without output.")
+            completed ?: throw IllegalStateException("Offline inference completed without output.")
         }
 
-        suspend fun runCloud(targetProvider: AiProviderType, targetModel: String): AiStreamEvent.Completed {
+        suspend fun runCloud(targetProvider: AiProviderType, targetModel: String): AiStreamEvent.Completed = withTimeout(timeoutMs) {
             val adapter = adapters[targetProvider]
                 ?: throw IllegalStateException("Unsupported provider: ${targetProvider.displayName}")
             val key = if (targetProvider.requiresApiKey) vault.getProviderKey(targetProvider.id) else ""
@@ -130,7 +158,7 @@ class UnifiedAiEngine(
                 emit(evt)
                 if (evt is AiStreamEvent.Completed) completed = evt
             }
-            return completed ?: throw IllegalStateException("${targetProvider.displayName} returned empty stream.")
+            completed ?: throw IllegalStateException("${targetProvider.displayName} returned empty stream.")
         }
 
         var fallbackFrom: String? = null

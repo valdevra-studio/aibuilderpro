@@ -28,9 +28,12 @@ import com.valdevra.sdk.ci.RemoteBuildRequest
 import com.valdevra.sdk.ci.RemoteBuildResponse
 import com.valdevra.sdk.ci.UnconfiguredRemoteBuildAdapter
 import com.valdevra.sdk.codegen.ValdevraCodegenEngine
+import com.valdevra.sdk.config.ValdevraConfigurationCenter
+import com.valdevra.sdk.config.ValdevraSettingsRegistry
 import com.valdevra.sdk.core.AgentCapability
 import com.valdevra.sdk.discovery.ValdevraModelCatalog
 import com.valdevra.sdk.discovery.ValdevraProviderDescriptor
+import com.valdevra.sdk.intelligence.ValdevraKnowledgeEngine
 import com.valdevra.sdk.hooks.LifecycleEventType
 import com.valdevra.sdk.hooks.ValdevraEventBus
 import com.valdevra.sdk.patch.PatchApplicationResult
@@ -147,6 +150,7 @@ class Valdevra private constructor(
 ) {
     val usageTracker: ValdevraUsageTracker = ValdevraUsageTracker()
     val codegen: ValdevraCodegenEngine = ValdevraCodegenEngine(securityPolicy)
+    val configurationCenter: ValdevraConfigurationCenter = ValdevraConfigurationCenter()
     private val hydrateMutex = Mutex()
     @Volatile
     private var hydrated = false
@@ -381,6 +385,7 @@ class Valdevra private constructor(
                 appendLine("- **Provider Health:** $healthStr")
             }
             appendLine("- **Build Environment:** ${env.deviceModel} (API ${env.androidApiLevel}) · ${env.recommendedBuildMode} · Remote CI: ${remoteBuildAdapter.origin.displayName} (configured=${remoteBuildAdapter.isConfigured})")
+            appendLine("- **VCIM-K Config & Knowledge:** ${ValdevraSettingsRegistry.schemas.size} setting schemas (`Session > Project > Global > System Default`) · ${ValdevraKnowledgeEngine.records.size} specialist knowledge domains (curated retrieval references, NOT trained model weights) · ${configurationCenter.history().size} config change(s)")
             appendLine()
             appendLine(codegen.summaryMarkdown())
             appendLine()
@@ -476,7 +481,8 @@ class Valdevra private constructor(
      */
     suspend fun completeAndroidProjectSkeleton(
         projectId: String,
-        projectName: String = ""
+        projectName: String = "",
+        minSdk: Int = 24
     ): com.valdevra.sdk.codegen.SkeletonCompletionResult {
         val resolvedName = projectName.trim().ifBlank {
             repository?.getProject(projectId)?.name?.takeIf { it.isNotBlank() } ?: projectId
@@ -493,7 +499,7 @@ class Valdevra private constructor(
         existingPaths.take(150).forEach { path ->
             snapshot[path] = ws.readFile(projectId, path, maxChars = 60_000)
         }
-        val result = codegen.completeAndroidSkeleton(resolvedName, snapshot)
+        val result = codegen.completeAndroidSkeleton(resolvedName, snapshot, minSdk = minSdk)
         result.filesToWrite.forEach { (path, content) ->
             val valid = safePatchEngine.validatePath(path)
             if (valid is ValdevraResult.Success) {

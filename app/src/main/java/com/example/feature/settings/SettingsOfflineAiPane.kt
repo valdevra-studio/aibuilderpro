@@ -39,6 +39,7 @@ import androidx.compose.material.icons.rounded.RestartAlt
 import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Verified
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -197,6 +198,22 @@ fun SettingsOfflineAiPane(
                         }
                     }
 
+                    val freeBytes = remember(hwStatus.availableRamMb, offlineState.installedModels.size) {
+                        offlineEngine.currentFreeStorageBytes()
+                    }
+                    val freeLabel = remember(freeBytes) {
+                        when {
+                            freeBytes >= 1024L * 1024L * 1024L -> String.format(Locale.US, "Storage %.1f GB", freeBytes / (1024.0 * 1024.0 * 1024.0))
+                            freeBytes > 0L -> "Storage ${freeBytes / (1024L * 1024L)} MB"
+                            else -> "Storage N/A"
+                        }
+                    }
+                    val isWifi = remember(hwStatus.isOnline) { offlineEngine.isOnWifiOrUnmetered() }
+                    val networkLabel = when {
+                        !hwStatus.isOnline -> "Net: Offline"
+                        isWifi -> "Net: Wi-Fi / Unmetered"
+                        else -> "Net: Metered"
+                    }
                     FlowRow(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp)
@@ -206,6 +223,8 @@ fun SettingsOfflineAiPane(
                             highlight = !hwStatus.isLowMemory
                         )
                         OfflineStatPill(label = "${hwStatus.cpuCores} Cores")
+                        OfflineStatPill(label = freeLabel, highlight = freeBytes >= 512L * 1024L * 1024L)
+                        OfflineStatPill(label = networkLabel, highlight = hwStatus.isOnline && isWifi)
                         OfflineStatPill(label = "Thermal: ${hwStatus.thermalLevel}")
                         OfflineStatPill(label = "Backend: ${if (offlineState.isLoaded) offlineState.backendLabel else configDraft.backend.displayName}")
                         OfflineStatPill(label = "Ctx: ${configDraft.contextLength / 1024}K")
@@ -735,6 +754,24 @@ fun SettingsOfflineAiPane(
                     )
                 }
 
+                SettingToggleRow(
+                    title = "Wi-Fi-only downloads",
+                    subtitle = "Blocks model downloads on metered cellular connections (enforced at runtime)",
+                    checked = settings.vcimkSettings.offlineDownloadWifiOnly,
+                    onCheckedChange = { enabled ->
+                        scope.launch {
+                            settingsPrefs.updateVcimkSettings {
+                                it.copy(offlineDownloadWifiOnly = enabled)
+                            }
+                            snackbarHostState.showSnackbar(
+                                if (enabled) "Wi-Fi-only downloads enabled"
+                                else "Metered network downloads allowed"
+                            )
+                        }
+                    },
+                    modifier = Modifier.testTag("offline_wifi_only_switch")
+                )
+
                 OutlinedTextField(
                     value = searchQuery,
                     onValueChange = { searchQuery = it },
@@ -789,7 +826,10 @@ fun SettingsOfflineAiPane(
                 downloadPercent = if (isThisDownloading) offlineState.downloadProgress ?: 0 else 0,
                 onDownload = {
                     scope.launch {
-                        offlineEngine.downloadPreset(preset).onSuccess { model ->
+                        offlineEngine.downloadPreset(
+                            preset = preset,
+                            wifiOnly = settings.vcimkSettings.offlineDownloadWifiOnly
+                        ).onSuccess { model ->
                             snackbarHostState.showSnackbar("Downloaded ${preset.displayName}")
                             settingsPrefs.setActiveProvider(AiProviderType.LITERT_OFFLINE, model.name)
                         }.onFailure { err ->
@@ -871,10 +911,27 @@ fun SettingsOfflineAiPane(
                                     overflow = TextOverflow.Ellipsis
                                 )
                                 Text(
-                                    "${model.sizeBytes / (1024 * 1024)} MB · ${model.compatibilityNote}",
+                                    "${model.sizeBytes / (1024 * 1024)} MB · ${model.compatibilityNote}" +
+                                        if (model.sha256.isNotBlank()) " · SHA-256: ${model.sha256.take(12)}…" else "",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = if (model.compatibleWithDevice) EmeraldSuccess else AmberWarning
                                 )
+                            }
+                            IconButton(
+                                onClick = {
+                                    scope.launch {
+                                        offlineEngine.verifyInstalledModelSha256(model.absolutePath)
+                                            .onSuccess { sha ->
+                                                snackbarHostState.showSnackbar("SHA-256 verified: ${sha.take(16)}…")
+                                            }
+                                            .onFailure { err ->
+                                                snackbarHostState.showSnackbar(err.localizedMessage ?: "Verification failed")
+                                            }
+                                    }
+                                },
+                                modifier = Modifier.testTag("verify_sha_btn_${model.name}")
+                            ) {
+                                Icon(Icons.Rounded.Verified, contentDescription = "Verify SHA-256", tint = ElectricCyan)
                             }
                             IconButton(
                                 onClick = { scope.launch { offlineEngine.deleteModel(model.absolutePath) } }
@@ -1214,10 +1271,11 @@ private fun SettingToggleRow(
     title: String,
     subtitle: String,
     checked: Boolean,
-    onCheckedChange: (Boolean) -> Unit
+    onCheckedChange: (Boolean) -> Unit,
+    modifier: Modifier = Modifier
 ) {
     Row(
-        modifier = Modifier.fillMaxWidth(),
+        modifier = modifier.fillMaxWidth(),
         verticalAlignment = Alignment.CenterVertically
     ) {
         Column(modifier = Modifier.weight(1f).padding(end = 8.dp)) {

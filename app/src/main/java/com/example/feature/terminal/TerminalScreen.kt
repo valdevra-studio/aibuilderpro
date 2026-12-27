@@ -142,7 +142,7 @@ class TerminalSession(
 }
 
 private val quickCommands = listOf(
-    "help", "valdevra", "gate", "release", "preview", "skeleton", "repair", "security", "lint", "quality", "diagnose", "plan", "git", "blueprint", "report", "continuous", "symbols", "ls"
+    "help", "vcimk", "valdevra", "gate", "release", "preview", "skeleton", "repair", "security", "lint", "quality", "diagnose", "plan", "git", "blueprint", "report", "continuous", "symbols", "ls"
 )
 
 private val sessionJson = Json { ignoreUnknownKeys = true }
@@ -438,6 +438,7 @@ private suspend fun runTerminalCommand(
             session.append("  repair              Run zero-token auto-repair on workspace source files")
             session.append("  security            Run Valdevra security & Play-policy audit")
             session.append("  valdevra            Show embedded Valdevra SDK runtime status")
+            session.append("  vcimk [subcmd]      Show/apply VCIM-K config (status|apply|knowledge|agents)")
             session.append("  diagnose <log>      Analyze Kotlin/Gradle/Logcat error text")
             session.append("  plan <objective>    Generate Android architecture requirement plan")
             session.append("  git                 Inspect branch, diff summary, and recent commits")
@@ -462,6 +463,72 @@ private suspend fun runTerminalCommand(
                 session.append("  Templates: ${valdevra.listTemplates().size} · Sessions: ${valdevra.sessionManager.sessions.value.size} · Patches: ${valdevra.safePatchEngine.snapshots.value.size}")
                 session.append("  Usage: ${usage.requestCount} req (${usage.verifiedRequestCount} verified / ${usage.estimatedRequestCount} est.) · est. $${"%.4f".format(usage.estimatedTotalCostUsd)}")
                 session.append("  Build Env: ${env.recommendedBuildMode} (JDK=${env.localJdkAvailable}, SDK=${env.localAndroidSdkAvailable}, Gradle=${env.localGradleAvailable})", TerminalLineKind.INFO)
+            }
+        }
+
+        "vcimk" -> {
+            val sub = arg.lowercase().ifBlank { "status" }
+            when (sub) {
+                "apply" -> {
+                    val (applied, verified) = settingsPrefs.applyVcimkDefaultProfile()
+                    session.append(
+                        if (verified) "VCIM-K default profile applied & verified via DataStore read-back."
+                        else "VCIM-K default profile applied, but read-back verification reported a mismatch.",
+                        if (verified) TerminalLineKind.SUCCESS else TerminalLineKind.WARNING
+                    )
+                    session.append("  Reasoning=${applied.reasoningLevel.name} · Timeout=${applied.providerTimeoutSeconds}s · MinSDK=${applied.androidMinSdk} · MaxRepairs=${applied.maxAutoRepairs} · WiFiOnly=${applied.offlineDownloadWifiOnly}")
+                }
+                "knowledge" -> {
+                    val records = com.valdevra.sdk.intelligence.ValdevraKnowledgeEngine.records
+                    session.append("VCIM-K Knowledge Domains (${records.size}) — Curated retrieval references (NOT trained model weights):", TerminalLineKind.INFO)
+                    records.forEach { r ->
+                        session.append("  • [${r.domain.displayName}] ${r.title} (v${r.version})")
+                    }
+                }
+                "agents" -> {
+                    val agents = valdevra?.agentRegistry?.agents?.value?.takeIf { it.isNotEmpty() }
+                        ?: com.valdevra.sdk.agent.ValdevraAgentRegistry.defaultBuiltInAgents()
+                    session.append("VCIM-K Specialized Agents (${agents.size}):", TerminalLineKind.INFO)
+                    agents.forEach { a ->
+                        session.append("  • ${a.name} (${a.id}) — perms: ${a.permissions.joinToString { it.name }}")
+                    }
+                }
+                "export" -> {
+                    val exported = settingsPrefs.exportVcimkConfigJson()
+                    session.append("VCIM-K JSON Backup (secrets excluded):", TerminalLineKind.SUCCESS)
+                    exported.lines().forEach { line -> session.append(line) }
+                }
+                "validate" -> {
+                    val catalogIssues = com.valdevra.sdk.intelligence.ValdevraKnowledgeEngine.validateCatalog()
+                    val schemas = com.valdevra.sdk.config.ValdevraSettingsRegistry.schemas
+                    val vcimk = settingsPrefs.settings.first().vcimkSettings
+                    val schemaIssues = buildList {
+                        if (vcimk.providerTimeoutSeconds !in 15..300) add("providerTimeoutSeconds out of range (${vcimk.providerTimeoutSeconds})")
+                        if (vcimk.androidMinSdk !in 24..36) add("androidMinSdk out of range (${vcimk.androidMinSdk})")
+                        if (vcimk.maxAutoRepairs !in 1..5) add("maxAutoRepairs out of range (${vcimk.maxAutoRepairs})")
+                        if (!vcimk.httpsOnlyPolicy) add("httpsOnlyPolicy must remain true")
+                    }
+                    val allIssues = catalogIssues + schemaIssues
+                    session.append(
+                        if (allIssues.isEmpty()) {
+                            "VCIM-K Validation: OK (${schemas.size} schemas, ${com.valdevra.sdk.intelligence.ValdevraKnowledgeEngine.records.size} knowledge domains, 0 issues)"
+                        } else {
+                            "VCIM-K Validation: ${allIssues.size} issue(s) found"
+                        },
+                        if (allIssues.isEmpty()) TerminalLineKind.SUCCESS else TerminalLineKind.ERROR
+                    )
+                    allIssues.forEach { issue -> session.append("  • $issue", TerminalLineKind.ERROR) }
+                }
+                else -> {
+                    val vcimk = settingsPrefs.settings.first().vcimkSettings
+                    session.append("VCIM-K Configuration Center (${com.valdevra.sdk.config.ValdevraSettingsRegistry.schemas.size} schemas)", TerminalLineKind.SUCCESS)
+                    session.append("  Priority: Session > Project > Global > System Default", TerminalLineKind.INFO)
+                    session.append("  Subcommands: status | apply | knowledge | agents | export | validate", TerminalLineKind.INFO)
+                    session.append("  Intelligence: reasoning=${vcimk.reasoningLevel.name} · autoRepair=${vcimk.autoRepairEnabled} (max=${vcimk.maxAutoRepairs}) · selfReview=${vcimk.selfReviewEnabled} · knowledge=${vcimk.knowledgeInjectionEnabled}")
+                    session.append("  Provider/Offline: timeout=${vcimk.providerTimeoutSeconds}s · wifiOnly=${vcimk.offlineDownloadWifiOnly} · httpsOnly=${vcimk.httpsOnlyPolicy}")
+                    session.append("  Android Stack: minSdk=${vcimk.androidMinSdk} · arch=${vcimk.androidArchitecture} · db=${vcimk.androidDatabase} · di=${vcimk.androidDi} · net=${vcimk.androidNetworking}")
+                    session.append("  Knowledge provenance: curated retrieval references (NOT trained model weights)", TerminalLineKind.INFO)
+                }
             }
         }
 
@@ -742,13 +809,14 @@ private suspend fun runTerminalCommand(
 
         "skeleton" -> {
             val projectName = withContext(Dispatchers.IO) { repository.getProject(projectId)?.name ?: projectId }
+            val configuredMinSdk = settingsPrefs.settings.first().vcimkSettings.androidMinSdk
             if (valdevra != null) {
-                val res = valdevra.completeAndroidProjectSkeleton(projectId, projectName)
+                val res = valdevra.completeAndroidProjectSkeleton(projectId, projectName, minSdk = configuredMinSdk)
                 if (res.totalChanges == 0) {
                     session.append("Android skeleton complete (${res.detectedPackage}) — no files needed.", TerminalLineKind.SUCCESS)
                 } else {
                     session.append(
-                        "Skeleton completed (${res.detectedPackage}): ${res.addedPaths.size} added, ${res.updatedPaths.size} updated",
+                        "Skeleton completed (${res.detectedPackage}, minSdk=$configuredMinSdk): ${res.addedPaths.size} added, ${res.updatedPaths.size} updated",
                         TerminalLineKind.SUCCESS
                     )
                     res.addedPaths.forEach { path ->
@@ -765,13 +833,17 @@ private suspend fun runTerminalCommand(
                 }
             } else {
                 val files = loadWorkspaceFilesMap(projectId, storage)
-                val res = com.valdevra.sdk.codegen.ValdevraAndroidProjectSynthesizer.completeProjectSkeleton(projectName, files)
+                val res = com.valdevra.sdk.codegen.ValdevraAndroidProjectSynthesizer.completeProjectSkeleton(
+                    projectName = projectName,
+                    existingFiles = files,
+                    minSdk = configuredMinSdk
+                )
                 res.filesToWrite.forEach { (path, content) ->
                     withContext(Dispatchers.IO) { storage.writeFile(projectId, path, content, saveHistorySnapshot = true) }
                     onFileMutated?.invoke(path)
                 }
                 session.append(
-                    "Skeleton completed (${res.detectedPackage}): ${res.addedPaths.size} added, ${res.updatedPaths.size} updated",
+                    "Skeleton completed (${res.detectedPackage}, minSdk=$configuredMinSdk): ${res.addedPaths.size} added, ${res.updatedPaths.size} updated",
                     TerminalLineKind.SUCCESS
                 )
             }

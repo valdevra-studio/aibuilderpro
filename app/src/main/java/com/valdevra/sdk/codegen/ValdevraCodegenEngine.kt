@@ -424,9 +424,10 @@ class ValdevraCodegenEngine(
 
     fun completeAndroidSkeleton(
         projectName: String,
-        existingFiles: Map<String, String>
+        existingFiles: Map<String, String>,
+        minSdk: Int = 24
     ): SkeletonCompletionResult =
-        ValdevraAndroidProjectSynthesizer.completeProjectSkeleton(projectName, existingFiles)
+        ValdevraAndroidProjectSynthesizer.completeProjectSkeleton(projectName, existingFiles, minSdk = minSdk)
 
     /**
      * Returns true for transient provider/rate-limit errors worth retrying briefly with backoff.

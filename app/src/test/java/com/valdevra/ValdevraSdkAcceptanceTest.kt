@@ -2720,6 +2720,137 @@ import androidx.compose.runtime.Composable
     }
 
     @Test
+    fun terminalScreen_vcimkCommand_andSkeletonHonorsConfiguredMinSdk() {
+        val container = com.example.core.common.AppContainer(context)
+        val project = runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+            container.settingsPreferences.updateVcimkSettings { it.copy(androidMinSdk = 28) }
+            val p = repository.createProject(
+                "VcimkCliProj",
+                "Verify terminal vcimk subcommands and skeleton minSdk",
+                com.example.core.common.FrameworkType.KOTLIN_COMPOSE
+            )
+            storage.writeFile(
+                p.id,
+                "app/src/main/java/com/demo/VcimkScreen.kt",
+                "@Composable\nfun VcimkScreen() { Text(\"VCIM-K\") }",
+                false
+            )
+            p
+        }
+        try {
+            val analyzer = com.example.core.storage.StaticAnalyzer(storage)
+            val indexer = com.example.core.storage.ProjectIndexer(storage)
+            val toolExecutor = com.example.core.tools.AgentToolExecutor(repository, storage, analyzer, indexer)
+
+            composeRule.setContent {
+                AppBuilderTheme {
+                    com.example.feature.terminal.TerminalScreen(
+                        projectId = project.id,
+                        repository = repository,
+                        storage = storage,
+                        analyzer = analyzer,
+                        toolExecutor = toolExecutor,
+                        aiEngine = container.unifiedAiEngine,
+                        settingsPrefs = container.settingsPreferences,
+                        valdevra = valdevra,
+                        onBack = {}
+                    )
+                }
+            }
+            composeRule.waitForIdle()
+
+            // vcimk status
+            composeRule.onNodeWithTag("terminal_command_input").performTextInput("vcimk")
+            composeRule.onNodeWithTag("terminal_run_button").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000) {
+                runCatching {
+                    composeRule.onNodeWithTag("terminal_output_list")
+                        .performScrollToNode(hasText("VCIM-K Configuration Center (44 schemas)", substring = true))
+                }.isSuccess &&
+                    runCatching {
+                        composeRule.onNodeWithTag("terminal_output_list")
+                            .performScrollToNode(hasText("minSdk=28", substring = true))
+                    }.isSuccess
+            }
+
+            // vcimk knowledge
+            composeRule.onNodeWithTag("terminal_command_input").performTextInput("vcimk knowledge")
+            composeRule.onNodeWithTag("terminal_run_button").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000) {
+                runCatching {
+                    composeRule.onNodeWithTag("terminal_output_list")
+                        .performScrollToNode(hasText("VCIM-K Knowledge Domains (8)", substring = true))
+                }.isSuccess &&
+                    runCatching {
+                        composeRule.onNodeWithTag("terminal_output_list")
+                            .performScrollToNode(hasText("Curated retrieval references (NOT trained model weights)", substring = true))
+                    }.isSuccess
+            }
+
+            // vcimk agents
+            composeRule.onNodeWithTag("terminal_command_input").performTextInput("vcimk agents")
+            composeRule.onNodeWithTag("terminal_run_button").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000) {
+                runCatching {
+                    composeRule.onNodeWithTag("terminal_output_list")
+                        .performScrollToNode(hasText("VCIM-K Specialized Agents (14)", substring = true))
+                }.isSuccess
+            }
+
+            // skeleton honors configured minSdk=28 before resetting to defaults
+            composeRule.onNodeWithTag("terminal_command_input").performTextInput("skeleton")
+            composeRule.onNodeWithTag("terminal_run_button").performClick()
+            composeRule.waitUntil(timeoutMillis = 8_000) {
+                runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                    "app/build.gradle.kts" in storage.listSourcePaths(project.id)
+                } &&
+                    runCatching {
+                        composeRule.onNodeWithTag("terminal_output_list")
+                            .performScrollToNode(hasText("Skeleton completed", substring = true))
+                    }.isSuccess
+            }
+            val appGradle = runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                storage.readFile(project.id, "app/build.gradle.kts")
+            }
+            assertTrue("Expected generated app/build.gradle.kts to honor minSdk = 28", appGradle.contains("minSdk = 28"))
+
+            // vcimk apply resets & verifies read-back
+            composeRule.onNodeWithTag("terminal_command_input").performTextInput("vcimk apply")
+            composeRule.onNodeWithTag("terminal_run_button").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000) {
+                runCatching {
+                    composeRule.onNodeWithTag("terminal_output_list")
+                        .performScrollToNode(hasText("verified via DataStore read-back", substring = true))
+                }.isSuccess
+            }
+
+            // vcimk validate runs catalog & schema checks
+            composeRule.onNodeWithTag("terminal_command_input").performTextInput("vcimk validate")
+            composeRule.onNodeWithTag("terminal_run_button").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000) {
+                runCatching {
+                    composeRule.onNodeWithTag("terminal_output_list")
+                        .performScrollToNode(hasText("VCIM-K Validation: OK (44 schemas, 8 knowledge domains, 0 issues)", substring = true))
+                }.isSuccess
+            }
+
+            // vcimk export prints non-secret JSON backup
+            composeRule.onNodeWithTag("terminal_command_input").performTextInput("vcimk export")
+            composeRule.onNodeWithTag("terminal_run_button").performClick()
+            composeRule.waitUntil(timeoutMillis = 5_000) {
+                runCatching {
+                    composeRule.onNodeWithTag("terminal_output_list")
+                        .performScrollToNode(hasText("VCIM-K JSON Backup (secrets excluded)", substring = true))
+                }.isSuccess
+            }
+        } finally {
+            runBlocking(kotlinx.coroutines.Dispatchers.IO) {
+                repository.deleteProject(project.id)
+            }
+        }
+    }
+
+    @Test
     fun scaffoldTemplate_synthesizesCompleteAndroidStudioProject_withInferredDepsAndPermissions(): Unit = runBlocking {
         // 1. Offline-first Room template should gain full Gradle/KSP/Manifest/MainActivity skeleton and pass 7/7 Quality Gate
         val roomRes = valdevra.scaffoldTemplate("tpl_offline_first_room", "RoomNotesDemo")
@@ -3469,18 +3600,21 @@ import androidx.compose.runtime.Composable
             )
             p
         }
+        val mounted = androidx.compose.runtime.mutableStateOf(true)
         try {
             composeRule.setContent {
                 AppBuilderTheme {
-                    com.example.feature.preview.PreviewScreen(
-                        projectId = project.id,
-                        repository = repository,
-                        storage = storage,
-                        analyzer = com.example.core.storage.StaticAnalyzer(storage),
-                        blueprintParser = com.example.core.storage.ProjectBlueprintParser(storage),
-                        settingsPrefs = container.settingsPreferences,
-                        onBack = {}
-                    )
+                    if (mounted.value) {
+                        com.example.feature.preview.PreviewScreen(
+                            projectId = project.id,
+                            repository = repository,
+                            storage = storage,
+                            analyzer = com.example.core.storage.StaticAnalyzer(storage),
+                            blueprintParser = com.example.core.storage.ProjectBlueprintParser(storage),
+                            settingsPrefs = container.settingsPreferences,
+                            onBack = {}
+                        )
+                    }
                 }
             }
             composeRule.waitUntil(timeoutMillis = 5_000) {
@@ -3491,9 +3625,12 @@ import androidx.compose.runtime.Composable
             composeRule.onNodeWithText("ProfileScreenPreview", substring = true).assertIsDisplayed()
             composeRule.onNodeWithText("editing", substring = true).assertIsDisplayed()
         } finally {
+            mounted.value = false
+            composeRule.waitForIdle()
             runBlocking(kotlinx.coroutines.Dispatchers.IO) {
                 repository.deleteProject(project.id)
             }
+            container.hardwareMonitor.release()
         }
     }
 
@@ -4186,6 +4323,172 @@ import androidx.compose.runtime.Composable
         val kspDiags = com.valdevra.sdk.diagnostics.ValdevraErrorAnalyzer.analyze("e: [ksp] Task :app:kspDebugKotlin failed for Room annotation processor")
         assertEquals(com.valdevra.sdk.diagnostics.ErrorCategory.GRADLE_DEPENDENCY, kspDiags.first().category)
     }
+
+    @Test
+    fun valdevraConfigurationCenter_priorityValidationDependenciesRollbackAndJsonRoundTrip() {
+        val center = com.valdevra.sdk.config.ValdevraConfigurationCenter()
+        val schemas = com.valdevra.sdk.config.ValdevraSettingsRegistry.schemas
+        assertTrue("Expected at least 40 VCIM-K setting schemas", schemas.size >= 40)
+        assertEquals("HIGH", center.resolveValue("intelligence.reasoning"))
+        assertEquals("120", center.resolveValue("provider.timeout_seconds"))
+        assertEquals("WIFI_ONLY", center.resolveValue("offline.download_policy"))
+        assertEquals("26", center.resolveValue("android.min_sdk"))
+        assertEquals("5", center.resolveValue("agents.max_auto_repairs"))
+
+        // Priority order: Session > Project > Global > System Default
+        assertTrue(
+            center.applyTransaction(
+                mapOf("provider.timeout_seconds" to "90"),
+                scope = com.valdevra.sdk.config.ConfigScope.GLOBAL
+            ).let { it.committed && it.verifiedReadBack }
+        )
+        assertTrue(
+            center.applyTransaction(
+                mapOf("provider.timeout_seconds" to "60"),
+                scope = com.valdevra.sdk.config.ConfigScope.PROJECT,
+                projectId = "proj_1"
+            ).committed
+        )
+        assertTrue(
+            center.applyTransaction(
+                mapOf("provider.timeout_seconds" to "45"),
+                scope = com.valdevra.sdk.config.ConfigScope.SESSION,
+                sessionId = "sess_1"
+            ).committed
+        )
+        assertEquals("45", center.resolveValue("provider.timeout_seconds", "proj_1", "sess_1"))
+        assertEquals("60", center.resolveValue("provider.timeout_seconds", "proj_1", "other_sess"))
+        assertEquals("90", center.resolveValue("provider.timeout_seconds", "other_proj", null))
+
+        // Invalid transaction must not commit or mutate existing state
+        val rejected = center.applyTransaction(
+            mapOf("provider.timeout_seconds" to "9999", "agents.max_auto_repairs" to "3"),
+            scope = com.valdevra.sdk.config.ConfigScope.GLOBAL
+        )
+        assertFalse(rejected.committed)
+        assertTrue(rejected.hasErrors)
+        assertEquals("5", center.resolveValue("agents.max_auto_repairs"))
+
+        // Dependency resolution adjusts build.repair -> MANUAL when intelligence.auto_repair = false
+        val depReport = center.applyTransaction(
+            mapOf("intelligence.auto_repair" to "false", "build.repair" to "AUTOMATIC"),
+            scope = com.valdevra.sdk.config.ConfigScope.GLOBAL
+        )
+        assertTrue(depReport.committed)
+        assertEquals("MANUAL", depReport.adjustedValues["build.repair"])
+        assertEquals("MANUAL", center.resolveValue("build.repair"))
+
+        // JSON export/import round-trip into a fresh center
+        val exported = center.exportJson()
+        val importedCenter = com.valdevra.sdk.config.ValdevraConfigurationCenter()
+        val importReport = importedCenter.importJson(exported, com.valdevra.sdk.config.ConfigScope.GLOBAL)
+        assertTrue(importReport.committed && importReport.verifiedReadBack)
+        assertEquals("MANUAL", importedCenter.resolveValue("build.repair"))
+        assertTrue(center.history().isNotEmpty())
+        assertTrue(depReport.toMarkdown().contains("Valdevra VCIM-K Configuration Report"))
+    }
+
+    @Test
+    fun valdevraKnowledgeEngine_catalogValid_routesRelevantDomains_honestProvenance_andRespectsBudget() {
+        val issues = com.valdevra.sdk.intelligence.ValdevraKnowledgeEngine.validateCatalog()
+        assertTrue("Expected zero knowledge catalog validation issues: $issues", issues.isEmpty())
+        assertEquals(8, com.valdevra.sdk.intelligence.ValdevraKnowledgeEngine.records.size)
+
+        val secSelected = com.valdevra.sdk.intelligence.ValdevraKnowledgeEngine.selectForTask(
+            "Add secure HTTPS auth login with Android Keystore token storage"
+        )
+        assertTrue(secSelected.any { it.domain == com.valdevra.sdk.intelligence.KnowledgeDomain.SECURITY })
+
+        val gradleSelected = com.valdevra.sdk.intelligence.ValdevraKnowledgeEngine.selectForTask(
+            "Fix KSP Room Hilt Gradle dependency conflict"
+        )
+        assertTrue(gradleSelected.any { it.domain == com.valdevra.sdk.intelligence.KnowledgeDomain.GRADLE })
+
+        val ctx = com.valdevra.sdk.intelligence.ValdevraKnowledgeEngine.buildPromptContext(
+            taskPrompt = "Build a Compose Room notes app",
+            maxChars = 700
+        )
+        assertTrue("Context must respect maxChars budget", ctx.length <= 700)
+        assertTrue(ctx.contains("VCIM-K Native Android Profile"))
+
+        val fullCtx = com.valdevra.sdk.intelligence.ValdevraKnowledgeEngine.buildPromptContext(
+            taskPrompt = "Build a Compose Room notes app",
+            maxChars = 1_600
+        )
+        assertTrue(
+            "Must honestly label retrieval reference provenance",
+            fullCtx.contains("not trained model weights", ignoreCase = true)
+        )
+        assertTrue(fullCtx.contains("[Planning]"))
+        assertTrue(fullCtx.contains("[Network Policy]"))
+
+        val minimalCtx = com.valdevra.sdk.intelligence.ValdevraKnowledgeEngine.buildPromptContext(
+            taskPrompt = "Build a Compose Room notes app",
+            httpsOnly = false,
+            planningEnabled = false,
+            maxChars = 1_600
+        )
+        assertFalse(minimalCtx.contains("[Planning]"))
+        assertFalse(minimalCtx.contains("[Network Policy]"))
+    }
+
+    @Test
+    fun valdevraAgentRegistry_containsFourteenLeastPrivilegeBuiltInSpecialists() {
+        val builtIns = com.valdevra.sdk.agent.ValdevraAgentRegistry.defaultBuiltInAgents()
+        assertEquals(14, builtIns.size)
+        val ids = builtIns.map { it.id }.toSet()
+        assertEquals(14, ids.size)
+        // Original 4 IDs preserved
+        assertTrue("valdevra_android_architect" in ids)
+        assertTrue("valdevra_compose_coder" in ids)
+        assertTrue("valdevra_qa_verifier" in ids)
+        assertTrue("valdevra_security_auditor" in ids)
+        // Least-privilege check: no built-in agent grants FILE_DELETE or NETWORK_API
+        builtIns.forEach { agent ->
+            assertFalse("${agent.id} should not grant FILE_DELETE", com.valdevra.sdk.core.AgentPermission.FILE_DELETE in agent.permissions)
+            assertFalse("${agent.id} should not grant NETWORK_API", com.valdevra.sdk.core.AgentPermission.NETWORK_API in agent.permissions)
+        }
+    }
+
+    @Test
+    fun valdevraFacade_exposesConfigurationCenterAndExportsVcimkDiagnostics() = runBlocking {
+        val tx = valdevra.configurationCenter.applyTransaction(
+            mapOf("provider.timeout_seconds" to "180"),
+            scope = com.valdevra.sdk.config.ConfigScope.GLOBAL,
+            reason = "Test override"
+        )
+        assertTrue(tx.committed && tx.verifiedReadBack)
+        assertEquals("180", valdevra.configurationCenter.resolveValue("provider.timeout_seconds"))
+
+        val bundle = valdevra.exportDiagnosticsBundleMarkdown()
+        assertTrue(bundle.contains("VCIM-K Config & Knowledge"))
+        assertTrue(bundle.contains("NOT trained model weights"))
+        assertTrue(bundle.contains("1 config change(s)"))
+    }
+
+    @Test
+    fun synthesizer_honorsConfiguredMinSdk_andClampsBounds() {
+        val sampleFiles = mapOf(
+            "app/src/main/java/com/demo/minsdk/MainActivity.kt" to
+                "package com.demo.minsdk\nimport androidx.activity.ComponentActivity\nclass MainActivity : ComponentActivity()\n"
+        )
+        val sdk28 = com.valdevra.sdk.codegen.ValdevraAndroidProjectSynthesizer.completeProjectSkeleton(
+            projectName = "MinSdkDemo",
+            existingFiles = sampleFiles,
+            minSdk = 28
+        )
+        assertTrue(
+            "Expected synthesized app/build.gradle.kts to honor minSdk = 28",
+            sdk28.filesToWrite["app/build.gradle.kts"].orEmpty().contains("minSdk = 28")
+        )
+        val clamped = com.valdevra.sdk.codegen.ValdevraAndroidProjectSynthesizer.completeProjectSkeleton(
+            projectName = "ClampDemo",
+            existingFiles = sampleFiles,
+            minSdk = 99
+        )
+        assertTrue(
+            "Expected out-of-range minSdk to be clamped to 36",
+            clamped.filesToWrite["app/build.gradle.kts"].orEmpty().contains("minSdk = 36")
+        )
+    }
 }
-
-

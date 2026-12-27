@@ -55,6 +55,28 @@ class HardwareMonitor(private val context: Context) {
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
     }
 
+    /**
+     * Returns true when the active network is Wi-Fi, Ethernet, or unmetered.
+     * Used to enforce the VCIM-K Wi-Fi-only offline model download policy.
+     */
+    fun isOnWifiOrUnmetered(): Boolean {
+        val activeNetwork = connectivityManager.activeNetwork ?: return false
+        val caps = connectivityManager.getNetworkCapabilities(activeNetwork) ?: return false
+        return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) && (
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)
+            )
+    }
+
+    /**
+     * Returns free bytes available in the app's internal files directory via StatFs.
+     */
+    fun availableStorageBytes(): Long = runCatching {
+        val stat = android.os.StatFs(context.filesDir.absolutePath)
+        stat.availableBlocksLong * stat.blockSizeLong
+    }.getOrDefault(0L)
+
     fun snapshot(): DeviceHardwareStatus {
         val am = context.getSystemService(Context.ACTIVITY_SERVICE) as ActivityManager
         val memInfo = ActivityManager.MemoryInfo()

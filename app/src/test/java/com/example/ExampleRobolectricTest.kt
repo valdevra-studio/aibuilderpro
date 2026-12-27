@@ -2634,4 +2634,307 @@ class ExampleRobolectricTest {
             container.hardwareMonitor.release()
         }
     }
+
+    @Test
+    fun `vcimk default profile applies atomically and verifies via datastore readback`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val container = AppContainer(context)
+        try {
+            val prefs = container.settingsPreferences
+            prefs.saveVcimkSettings(
+                com.example.core.common.VcimkSettings(
+                    offlineDownloadWifiOnly = false,
+                    knowledgeInjectionEnabled = false,
+                    providerTimeoutSeconds = 45,
+                    maxAutoRepairs = 2
+                )
+            )
+            val before = prefs.settings.first().vcimkSettings
+            assertFalse(before.offlineDownloadWifiOnly)
+            assertFalse(before.knowledgeInjectionEnabled)
+            assertEquals(45, before.providerTimeoutSeconds)
+            assertEquals(2, before.maxAutoRepairs)
+
+            val (applied, verified) = prefs.applyVcimkDefaultProfile()
+            assertTrue("Expected DataStore read-back verification to succeed", verified)
+            assertEquals(com.example.core.common.VcimkSettings.DEFAULT_PROFILE, applied)
+            assertTrue(applied.offlineDownloadWifiOnly)
+            assertTrue(applied.knowledgeInjectionEnabled)
+            assertEquals(120, applied.providerTimeoutSeconds)
+            assertEquals(5, applied.maxAutoRepairs)
+            assertTrue(applied.httpsOnlyPolicy)
+            assertTrue(applied.signingAskWhenReleasing)
+        } finally {
+            container.hardwareMonitor.release()
+        }
+    }
+
+    @Test
+    fun `settings valdevra sdk pane displays vcimk configuration center and applies verified profile`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val container = AppContainer(context)
+        try {
+            composeTestRule.setContent {
+                AppBuilderTheme {
+                    com.example.feature.settings.SettingsValdevraSdkPane(
+                        valdevra = container.valdevra,
+                        remoteBuildUrl = "",
+                        settings = com.example.core.common.StudioSettings(),
+                        settingsPrefs = container.settingsPreferences,
+                        onOpenAgentBuilder = {},
+                        onOpenWorkflowBuilder = {},
+                        onOpenValdevraEcosystem = {},
+                        onCopied = {}
+                    )
+                }
+            }
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("settings_valdevra_sdk_pane")
+                .performScrollToNode(hasTestTag("vcimk_config_center_card"))
+            composeTestRule.onNodeWithTag("vcimk_config_center_card").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("vcimk_reasoning_medium").performScrollTo().assertIsDisplayed().performClick()
+            composeTestRule.onNodeWithTag("vcimk_timeout_180").performScrollTo().assertIsDisplayed().performClick()
+            composeTestRule.onNodeWithTag("vcimk_repairs_3").performScrollTo().assertIsDisplayed().performClick()
+            composeTestRule.onNodeWithTag("vcimk_minsdk_28").performScrollTo().assertIsDisplayed().performClick()
+            composeTestRule.onNodeWithTag("vcimk_arch_mvvm").performScrollTo().assertIsDisplayed().performClick()
+            composeTestRule.onNodeWithTag("vcimk_net_ktor").performScrollTo().assertIsDisplayed().performClick()
+            composeTestRule.onNodeWithTag("vcimk_planning_switch").performScrollTo().assertIsDisplayed().performClick()
+            composeTestRule.waitUntil(timeoutMillis = 3_000) {
+                runBlocking {
+                    val s = container.settingsPreferences.settings.first()
+                    val v = s.vcimkSettings
+                    v.reasoningLevel == ThinkingEffort.MEDIUM &&
+                        s.modelThinkingEffort == ThinkingEffort.MEDIUM &&
+                        !v.planningEnabled &&
+                        v.providerTimeoutSeconds == 180 &&
+                        v.maxAutoRepairs == 3 &&
+                        v.androidMinSdk == 28 &&
+                        v.androidArchitecture == "MVVM" &&
+                        v.androidNetworking == "KTOR"
+                }
+            }
+            composeTestRule.onNodeWithTag("vcimk_auto_repair_switch").performScrollTo().assertIsDisplayed()
+            composeTestRule.onNodeWithTag("vcimk_self_review_switch").performScrollTo().assertIsDisplayed()
+            composeTestRule.onNodeWithTag("vcimk_wifi_only_switch").performScrollTo().assertIsDisplayed()
+            composeTestRule.onNodeWithTag("vcimk_knowledge_switch").performScrollTo().assertIsDisplayed()
+            composeTestRule.onNodeWithTag("vcimk_apply_profile_button").performScrollTo().performClick()
+
+            composeTestRule.waitUntil(timeoutMillis = 3_000) {
+                composeTestRule.onAllNodes(hasText("verified via DataStore read-back", substring = true))
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            composeTestRule.onNodeWithText("verified via DataStore read-back", substring = true)
+                .performScrollTo()
+                .assertIsDisplayed()
+            composeTestRule.onNodeWithTag("vcimk_export_json_button").performScrollTo().assertIsDisplayed()
+            composeTestRule.onNodeWithTag("vcimk_import_json_button").performScrollTo().assertIsDisplayed().performClick()
+            composeTestRule.onNodeWithTag("vcimk_import_json_dialog").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("vcimk_import_json_input").performTextInput("{bad")
+            composeTestRule.onNodeWithTag("vcimk_import_json_confirm").performClick()
+            composeTestRule.waitUntil(timeoutMillis = 3_000) {
+                composeTestRule.onAllNodes(hasTestTag("vcimk_import_json_error"))
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            composeTestRule.onNodeWithText("Cancel").performClick()
+            composeTestRule.onNodeWithTag("vcimk_import_json_button").performScrollTo().performClick()
+            composeTestRule.onNodeWithTag("vcimk_import_json_input")
+                .performTextInput("""{"androidMinSdk": 28, "androidNetworking": "KTOR"}""")
+            composeTestRule.onNodeWithTag("vcimk_import_json_confirm").performClick()
+            composeTestRule.waitUntil(timeoutMillis = 3_000) {
+                runBlocking {
+                    val v = container.settingsPreferences.settings.first().vcimkSettings
+                    v.androidMinSdk == 28 && v.androidNetworking == "KTOR"
+                }
+            }
+        } finally {
+            container.hardwareMonitor.release()
+        }
+    }
+
+    @Test
+    fun `offline engine verifies installed model sha256 and exposes storage telemetry`() = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val container = AppContainer(context)
+        try {
+            val payload = "valdevra-offline-model-integrity-check".toByteArray(Charsets.UTF_8)
+            val expectedSha = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(payload)
+                .joinToString("") { "%02x".format(it) }
+            val imported = container.liteRtOfflineEngine
+                .importModelStream("test_verify_model.litertlm", payload.inputStream())
+                .getOrThrow()
+            try {
+                val verified = container.liteRtOfflineEngine
+                    .verifyInstalledModelSha256(imported.absolutePath)
+                    .getOrThrow()
+                assertEquals(expectedSha, verified)
+                val updated = container.liteRtOfflineEngine.state.value.installedModels
+                    .firstOrNull { it.absolutePath == imported.absolutePath }
+                assertEquals(expectedSha, updated?.sha256)
+                assertTrue(container.liteRtOfflineEngine.currentFreeStorageBytes() >= 0L)
+            } finally {
+                container.liteRtOfflineEngine.deleteModel(imported.absolutePath)
+            }
+        } finally {
+            container.hardwareMonitor.release()
+        }
+    }
+
+    @Test
+    fun `chat header toggle button sits between project and model AI and keeps project loading block closed by default`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val container = AppContainer(context)
+        val store = ViewModelStore()
+        val viewModel = ViewModelProvider(
+            store,
+            ChatViewModel.Factory(
+                context = context,
+                repository = container.repository,
+                settingsPrefs = container.settingsPreferences,
+                hardwareMonitor = container.hardwareMonitor,
+                aiEngine = container.unifiedAiEngine,
+                builderEngine = container.autonomousBuilderEngine
+            )
+        )[ChatViewModel::class.java]
+        val createdProject = runBlocking {
+            container.repository.createProject(
+                "HeaderToggleDemo",
+                "Verify collapsible project loading info block",
+                FrameworkType.KOTLIN_COMPOSE
+            )
+        }
+        try {
+            composeTestRule.setContent {
+                AppBuilderTheme {
+                    ChatScreen(
+                        viewModel = viewModel,
+                        onOpenWorkspaceHub = {},
+                        onOpenProjectFiles = {},
+                        onOpenCodeEditor = {},
+                        onOpenSettings = {}
+                    )
+                }
+            }
+            composeTestRule.waitForIdle()
+
+            // Verify button sits strictly between project selector and AI model pill
+            val projectBounds = composeTestRule.onNodeWithTag("project_context_selector").fetchSemanticsNode().boundsInRoot
+            val toggleBounds = composeTestRule.onNodeWithTag("toggle_project_loading_block_button").fetchSemanticsNode().boundsInRoot
+            val modelBounds = composeTestRule.onNodeWithTag("top_bar_status_label", useUnmergedTree = true).fetchSemanticsNode().boundsInRoot
+            assertTrue(
+                "Expected toggle button (${toggleBounds.center.x}) to the right of project pill (${projectBounds.right})",
+                toggleBounds.center.x >= projectBounds.right - 2f
+            )
+            assertTrue(
+                "Expected toggle button (${toggleBounds.center.x}) to the left of model AI pill (${modelBounds.left})",
+                toggleBounds.center.x <= modelBounds.left + 2f
+            )
+
+            // Closed by default with no active project
+            composeTestRule.onNodeWithTag("active_project_block_card").assertDoesNotExist()
+            composeTestRule.onNodeWithTag("empty_project_loading_block_card").assertDoesNotExist()
+
+            // Clicking opens empty info block, clicking again hides it
+            composeTestRule.onNodeWithTag("toggle_project_loading_block_button").performClick()
+            composeTestRule.waitUntil(timeoutMillis = 3_000) {
+                composeTestRule.onAllNodes(hasTestTag("empty_project_loading_block_card"))
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            composeTestRule.onNodeWithTag("empty_project_loading_block_card").assertIsDisplayed()
+            composeTestRule.onNodeWithTag("toggle_project_loading_block_button").performClick()
+            composeTestRule.waitUntil(timeoutMillis = 3_000) {
+                composeTestRule.onAllNodes(hasTestTag("empty_project_loading_block_card"))
+                    .fetchSemanticsNodes().isEmpty()
+            }
+
+            // Selecting an active project keeps the loading block closed until user opens it
+            viewModel.selectActiveProject(createdProject.id)
+            composeTestRule.waitForIdle()
+            composeTestRule.onNodeWithTag("active_project_block_card").assertDoesNotExist()
+
+            composeTestRule.onNodeWithTag("toggle_project_loading_block_button").performClick()
+            composeTestRule.waitUntil(timeoutMillis = 3_000) {
+                composeTestRule.onAllNodes(hasTestTag("active_project_block_card"))
+                    .fetchSemanticsNodes().isNotEmpty()
+            }
+            composeTestRule.onNodeWithTag("active_project_block_card").assertIsDisplayed()
+
+            composeTestRule.onNodeWithTag("toggle_project_loading_block_button").performClick()
+            composeTestRule.waitUntil(timeoutMillis = 3_000) {
+                composeTestRule.onAllNodes(hasTestTag("active_project_block_card"))
+                    .fetchSemanticsNodes().isEmpty()
+            }
+        } finally {
+            runBlocking {
+                container.repository.deleteProject(createdProject.id)
+            }
+            store.clear()
+            container.hardwareMonitor.release()
+        }
+    }
+
+    @Test
+    fun `vcimk config json export and validated import round trips and enforces policies`(): Unit = runBlocking {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val container = AppContainer(context)
+        try {
+            val prefs = container.settingsPreferences
+            prefs.applyVcimkDefaultProfile()
+
+            // Round-trip valid custom config
+            val (okImport, msg) = prefs.importVcimkConfigJson(
+                """
+                {
+                  "reasoningLevel": "MEDIUM",
+                  "providerTimeoutSeconds": 180,
+                  "androidMinSdk": 28,
+                  "androidArchitecture": "MVVM",
+                  "androidNetworking": "KTOR",
+                  "maxAutoRepairs": 3,
+                  "planningEnabled": false,
+                  "httpsOnlyPolicy": false,
+                  "signingAskWhenReleasing": false
+                }
+                """.trimIndent()
+            )
+            assertTrue("Expected valid JSON import to succeed: $msg", okImport)
+            assertTrue("Expected policy enforcement note in message: $msg", msg.contains("httpsOnlyPolicy kept true"))
+            val updated = prefs.settings.first()
+            assertEquals(ThinkingEffort.MEDIUM, updated.vcimkSettings.reasoningLevel)
+            assertEquals(ThinkingEffort.MEDIUM, updated.modelThinkingEffort)
+            assertEquals(180, updated.vcimkSettings.providerTimeoutSeconds)
+            assertEquals(28, updated.vcimkSettings.androidMinSdk)
+            assertEquals("MVVM", updated.vcimkSettings.androidArchitecture)
+            assertEquals("KTOR", updated.vcimkSettings.androidNetworking)
+            assertEquals(3, updated.vcimkSettings.maxAutoRepairs)
+            assertFalse(updated.vcimkSettings.planningEnabled)
+            assertTrue(updated.vcimkSettings.httpsOnlyPolicy)
+            assertTrue(updated.vcimkSettings.signingAskWhenReleasing)
+
+            // Export contains persisted values and zero API keys
+            val exported = prefs.exportVcimkConfigJson()
+            assertTrue(exported.contains("\"androidMinSdk\": 28"))
+            assertTrue(exported.contains("\"androidNetworking\": \"KTOR\""))
+            assertFalse(exported.contains("apiKey", ignoreCase = true))
+
+            // Malformed JSON rejected without mutating state
+            val (badOk, badMsg) = prefs.importVcimkConfigJson("{not-json")
+            assertFalse(badOk)
+            assertTrue(badMsg.contains("Invalid JSON", ignoreCase = true))
+            assertEquals(28, prefs.settings.first().vcimkSettings.androidMinSdk)
+
+            // Out-of-range values rejected without mutating state
+            val (rangeOk, rangeMsg) = prefs.importVcimkConfigJson("""{"androidMinSdk": 12, "maxAutoRepairs": 99}""")
+            assertFalse(rangeOk)
+            assertTrue(rangeMsg.contains("androidMinSdk must be 24..36"))
+            assertTrue(rangeMsg.contains("maxAutoRepairs must be 1..5"))
+            assertEquals(28, prefs.settings.first().vcimkSettings.androidMinSdk)
+
+            // Restore defaults
+            prefs.applyVcimkDefaultProfile()
+        } finally {
+            container.hardwareMonitor.release()
+        }
+    }
 }
+
