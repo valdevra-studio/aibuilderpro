@@ -211,6 +211,39 @@ object ValdevraSecurityAuditor {
                 message = "AndroidManifest explicitly sets android:debuggable=\"true\".",
                 remediation = "Remove android:debuggable=\"true\" so release builds remain non-debuggable."
             )
+        ),
+        Triple(
+            "WebView Mixed Content Enabled",
+            Regex("""\bMIXED_CONTENT_ALWAYS_ALLOW\b"""),
+            SecurityFinding(
+                id = "webview_mixed_content",
+                severity = SecuritySeverity.HIGH,
+                category = "WebView Security",
+                message = "WebView permits HTTPS origins to load insecure HTTP subresources.",
+                remediation = "Use WebSettings.MIXED_CONTENT_NEVER_ALLOW for production WebViews."
+            )
+        ),
+        Triple(
+            "WebView JavaScript Bridge",
+            Regex("""\baddJavascriptInterface\s*\("""),
+            SecurityFinding(
+                id = "webview_js_bridge",
+                severity = SecuritySeverity.HIGH,
+                category = "WebView Security",
+                message = "addJavascriptInterface exposes native Kotlin/Java objects to WebView JavaScript.",
+                remediation = "Avoid addJavascriptInterface for untrusted content; prefer WebMessageListener with strict origin allowlists."
+            )
+        ),
+        Triple(
+            "Potential Raw SQL String Interpolation",
+            Regex("""\b(?:rawQuery|execSQL)\s*\(\s*"[^"]*(?:\$\{?|"[\s]*\+)"""),
+            SecurityFinding(
+                id = "sql_injection_concat",
+                severity = SecuritySeverity.HIGH,
+                category = "Database Security",
+                message = "Dynamic string concatenation or interpolation inside rawQuery/execSQL detected.",
+                remediation = "Use parameterized Room @Query bindings or selectionArgs placeholders instead of concatenating SQL strings."
+            )
         )
     )
 
@@ -266,7 +299,16 @@ object ValdevraSecurityAuditor {
                     trimmedLine.startsWith("xmlns")
                 val isManifestFile = path.substringAfterLast('/').equals("AndroidManifest.xml", ignoreCase = true)
                 codeRiskRules.forEach { (_, regex, template) ->
-                    if (template.id == "cleartext_http_url" && isCommentOrXmlNs) return@forEach
+                    val commentSensitiveIds = setOf(
+                        "cleartext_http_url",
+                        "cleartext_http",
+                        "broad_storage_perm",
+                        "exported_component",
+                        "allow_backup_enabled",
+                        "play_sensitive_permission",
+                        "sql_injection_concat"
+                    )
+                    if (template.id in commentSensitiveIds && isCommentOrXmlNs) return@forEach
                     if (template.id == "manifest_debuggable" && (!isManifestFile || isCommentOrXmlNs)) return@forEach
                     if (regex.containsMatchIn(lineText)) {
                         findings.add(

@@ -1094,6 +1094,49 @@ class AutonomousBuilderEngine(
         }
     }
 
+    /**
+     * Builds a rich, read-only project intelligence snapshot for "Just Chat" mode so the AI
+     * deeply understands the user's app (files, symbols, live diagnostics, relevant code)
+     * without modifying any workspace files.
+     */
+    suspend fun buildReadOnlyChatContext(
+        project: ProjectEntity,
+        userPrompt: String,
+        profile: ResourceProfile
+    ): String = runCatching {
+        val framework = FrameworkType.fromId(project.frameworkId)
+        val contextBundle = indexer.buildContextForQuery(project.id, userPrompt, profile)
+        val symbolSummary = indexer.buildSymbolMapSummary(contextBundle.symbols)
+        val diagnostics = runCatching { analyzer.analyzeProject(project.id) }.getOrDefault(emptyList())
+        val errorDiags = diagnostics.filter { it.severity == DiagnosticSeverity.ERROR }
+        val warnDiags = diagnostics.filter { it.severity == DiagnosticSeverity.WARNING }
+
+        buildString {
+            append("ACTIVE PROJECT (READ-ONLY CONTEXT — DO NOT EDIT FILES):\n")
+            append("- Name: ${project.name}\n")
+            append("- Stack: ${framework.displayName} (${framework.language})\n")
+            append("- Total files: ${contextBundle.totalFilesCount}\n")
+            append("- Static diagnostics: ${errorDiags.size} error(s), ${warnDiags.size} warning(s)\n\n")
+            append("Workspace tree:\n").append(contextBundle.treeSummary.take(2400)).append("\n\n")
+            if (symbolSummary.isNotBlank()) {
+                append("Key symbols:\n").append(symbolSummary.take(1800)).append("\n\n")
+            }
+            if (diagnostics.isNotEmpty()) {
+                append("Top current issues:\n")
+                diagnostics.take(12).forEach { d ->
+                    append("- [${d.severity.name}] ${d.filePath}:${d.line} — ${d.message}\n")
+                }
+                append("\n")
+            }
+            if (contextBundle.selectedFiles.isNotEmpty()) {
+                append("Relevant source excerpts:\n")
+                contextBundle.selectedFiles.take(5).forEach { (path, content) ->
+                    append("--- $path ---\n").append(content.take(2200)).append("\n\n")
+                }
+            }
+        }.trim()
+    }.getOrDefault("")
+
     suspend fun runProjectModification(
         project: ProjectEntity,
         userPrompt: String,
@@ -1114,11 +1157,30 @@ class AutonomousBuilderEngine(
         projectAliases[project.id] = sessionKey
         val framework = FrameworkType.fromId(project.frameworkId)
         val contextBundle = indexer.buildContextForQuery(project.id, userPrompt, profile)
+        val existingDiagnostics = runCatching { analyzer.analyzeProject(project.id) }.getOrDefault(emptyList())
+        val existingErrors = existingDiagnostics.filter { it.severity == DiagnosticSeverity.ERROR }
+        val existingWarnings = existingDiagnostics.filter { it.severity == DiagnosticSeverity.WARNING }
+        val beforeErrorsCount = existingErrors.size
+        val beforeWarningsCount = existingWarnings.size
+        val beforeQualityReport = runCatching {
+            ProCodeQualityValidator.auditWorkspace(project.id, framework, storage, existingDiagnostics)
+        }.getOrNull()
+        val beforeQualityScore = beforeQualityReport?.score ?: 0
+        val beforeFilesSnapshot = runCatching {
+            storage.listSourcePaths(project.id).take(120).associateWith { path ->
+                runCatching { storage.readFile(project.id, path, maxChars = 120_000) }.getOrDefault("")
+            }
+        }.getOrDefault(emptyMap())
         val effectiveMaxPasses = if (loopGenerationEnabled) maxLoopIterations.coerceIn(2, 10) else 1
 
         val symbolSummary = indexer.buildSymbolMapSummary(contextBundle.symbols)
         val systemPrompt = buildString {
-            append("You are AIBuilder Pro modifying project '${project.name}' (${framework.displayName}, ${framework.language}).\n")
+            append("You are AIBuilder Pro, a principal native Android engineer modifying project '${project.name}' (${framework.displayName}, ${framework.language}).\n")
+            append(
+                "Think carefully before editing: understand the user's goal, preserve working architecture and naming conventions, " +
+                    "handle loading/empty/error states, keep 48.dp touch targets and edge-to-edge safe insets, avoid TODOs or placeholders, " +
+                    "and fix any existing errors in files you touch.\n"
+            )
             append(ProjectScaffolder.proGuidelinesFor(framework)).append("\n")
             if (dynamicFrameworkTemplatesEnabled) {
                 append(ProjectScaffolder.dynamicTemplateGuidanceFor(framework, userPrompt)).append("\n")
@@ -1128,6 +1190,13 @@ class AutonomousBuilderEngine(
             }
             append("Workspace files (${contextBundle.totalFilesCount} total):\n")
             append(contextBundle.treeSummary.take(3000)).append("\n\n")
+            if (existingDiagnostics.isNotEmpty()) {
+                append("Current static diagnostics (${existingErrors.size} error(s), ${existingWarnings.size} warning(s)):\n")
+                existingDiagnostics.take(16).forEach { d ->
+                    append("- [${d.severity.name}] ${d.filePath}:${d.line} — ${d.message}\n")
+                }
+                append("\n")
+            }
             if (symbolSummary.isNotBlank()) {
                 append("Indexed symbols:\n").append(symbolSummary).append("\n\n")
             }
@@ -1154,7 +1223,11 @@ class AutonomousBuilderEngine(
                 </patch>
                 If an obsolete file should be deleted during refactor, emit:
                 <delete path="relative/path.ext" />
-                Also provide a clear, concise explanation of your changes.
+                After the file/patch blocks, give the user a clear, thorough response in chat covering:
+                1. What changed and why (in plain language).
+                2. Important implementation details, edge cases, or security/Play-policy notes they should know.
+                3. Any caveats (honestly note what still requires an external Gradle build/emulator test).
+                4. 2-3 helpful next prompt ideas they can send to keep improving the app.
                 """.trimIndent()
             )
         }
@@ -1200,6 +1273,8 @@ class AutonomousBuilderEngine(
             updatePhase(sessionKey, "source", PhaseState.IN_PROGRESS, "Generating code updates...")
 
             val fullText = StringBuilder()
+            val baseTokens = progressForKey(sessionKey).tokensGenerated
+            var lastReportedTokens = baseTokens
             aiEngine.stream(
                 provider = provider,
                 request = AiRequest(
@@ -1219,6 +1294,19 @@ class AutonomousBuilderEngine(
                 when (evt) {
                     is AiStreamEvent.Delta -> {
                         fullText.append(evt.text)
+                        val deltaTok = if (evt.estimatedTokens > 0) evt.estimatedTokens.toLong()
+                            else (fullText.length / 4).toLong()
+                        val liveTotal = baseTokens + deltaTok
+                        if (liveTotal - lastReportedTokens >= 12L) {
+                            lastReportedTokens = liveTotal
+                            updateSession(sessionKey) {
+                                it.copy(
+                                    tokensGenerated = liveTotal,
+                                    charactersWritten = it.charactersWritten.coerceAtLeast(fullText.length.toLong()),
+                                    currentOperation = "Writing updates ($deltaTok tok streamed)..."
+                                )
+                            }
+                        }
                         onStreamDelta(fullText.toString())
                     }
                     is AiStreamEvent.Completed -> {
@@ -1226,9 +1314,11 @@ class AutonomousBuilderEngine(
                             fullText.append(evt.fullText)
                             onStreamDelta(fullText.toString())
                         }
+                        val exactDelta = (evt.promptTokens + evt.completionTokens).toLong()
+                            .coerceAtLeast((fullText.length / 4).toLong())
                         updateSession(sessionKey) {
                             it.copy(
-                                tokensGenerated = it.tokensGenerated + evt.promptTokens + evt.completionTokens,
+                                tokensGenerated = baseTokens + exactDelta,
                                 providerName = evt.providerUsed.displayName,
                                 modelName = evt.modelUsed
                             )
@@ -1237,8 +1327,80 @@ class AutonomousBuilderEngine(
                 }
             }
 
-            val rawResponse = fullText.toString()
-            val mutations = applyResponseMutations(sessionKey, project.id, rawResponse)
+            var rawResponse = fullText.toString()
+            var mutations = applyResponseMutations(sessionKey, project.id, rawResponse)
+            var usedAutoRetry = false
+
+            // Smart automatic follow-up: if user clearly asked to improve/update the app
+            // and the model responded with prose only, request concrete file/patch edits once.
+            if (!mutations.hasAnyMutation && ImprovementSummaryBuilder.isLikelyImprovementIntent(userPrompt)) {
+                usedAutoRetry = true
+                updateSession(sessionKey) {
+                    it.copy(currentOperation = "Applying concrete improvements to project files...")
+                }
+                val retryPrompt = buildString {
+                    append("The user asked to improve this existing project:\n\"")
+                    append(userPrompt.take(1600))
+                    append("\"\n\nYour previous reply did not include any <file>, <patch>, or <delete> blocks, so nothing changed on disk.\n")
+                    append("Now emit concrete, complete <file path=\"...\">...</file> or <patch path=\"...\">...</patch> updates that directly improve the project, ")
+                    append("followed by a concise plain-language summary of every improvement you made.")
+                }
+                val retryBuffer = StringBuilder()
+                val retryBaseTokens = progressForKey(sessionKey).tokensGenerated
+                try {
+                    aiEngine.stream(
+                        provider = provider,
+                        request = AiRequest(
+                            prompt = retryPrompt,
+                            systemInstruction = systemPrompt,
+                            history = history.takeLast(4),
+                            modelId = modelId,
+                            images = emptyList(),
+                            maxTokens = if (provider.isOffline) 3072 else 6144,
+                            projectId = project.id,
+                            taskTag = "autonomous_modify_retry"
+                        ),
+                        profile = profile,
+                        autoFallback = autoFallback
+                    ).collect { evt ->
+                        awaitIfPaused(sessionKey)
+                        when (evt) {
+                            is AiStreamEvent.Delta -> {
+                                retryBuffer.append(evt.text)
+                                val deltaTok = if (evt.estimatedTokens > 0) evt.estimatedTokens.toLong()
+                                    else (retryBuffer.length / 4).toLong()
+                                updateSession(sessionKey) {
+                                    it.copy(tokensGenerated = retryBaseTokens + deltaTok)
+                                }
+                                onStreamDelta(retryBuffer.toString())
+                            }
+                            is AiStreamEvent.Completed -> {
+                                if (retryBuffer.isEmpty() && evt.fullText.isNotEmpty()) {
+                                    retryBuffer.append(evt.fullText)
+                                }
+                                val exactDelta = (evt.promptTokens + evt.completionTokens).toLong()
+                                    .coerceAtLeast((retryBuffer.length / 4).toLong())
+                                updateSession(sessionKey) {
+                                    it.copy(tokensGenerated = retryBaseTokens + exactDelta)
+                                }
+                            }
+                        }
+                    }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (_: Exception) {
+                    // Best-effort retry; fall back to original response if retry fails
+                }
+                val retryResponse = retryBuffer.toString()
+                if (retryResponse.isNotBlank()) {
+                    val retryMutations = applyResponseMutations(sessionKey, project.id, retryResponse)
+                    if (retryMutations.hasAnyMutation) {
+                        rawResponse = retryResponse
+                        mutations = retryMutations
+                    }
+                }
+            }
+
             if (!mutations.hasAnyMutation) {
                 updateSession(sessionKey) { BuildProgressState() } // pure Q&A / explanation, no progress card needed
                 return Result.success(rawResponse to null)
@@ -1338,20 +1500,48 @@ class AutonomousBuilderEngine(
             }
 
             val totalUpdated = mutations.filesWritten.size + mutations.filesPatched
-            val cleanReply = com.valdevra.sdk.codegen.ValdevraAutoRepair.stripReasoningTags(
+            val finalModState = progressForKey(sessionKey)
+            val afterPaths = runCatching { storage.listSourcePaths(project.id).take(120) }.getOrDefault(emptyList())
+            val afterFilesSnapshot = (afterPaths + mutations.filesWritten + mutations.filesPatchedPaths)
+                .distinct()
+                .filterNot { it in mutations.filesDeleted }
+                .take(120)
+                .associateWith { path ->
+                    runCatching { storage.readFile(project.id, path, maxChars = 120_000) }.getOrDefault("")
+                }
+            val fileChangeStats = ImprovementSummaryBuilder.computeFileChanges(
+                beforeFiles = beforeFilesSnapshot,
+                afterFiles = afterFilesSnapshot,
+                touchedPaths = mutations.filesWritten + mutations.filesPatchedPaths,
+                deletedPaths = mutations.filesDeleted
+            )
+            val verifiedImprovementReport = ImprovementSummaryBuilder.buildAiImprovementReport(
+                fileChanges = fileChangeStats,
+                beforeQuality = beforeQualityScore,
+                afterQuality = modQuality.score,
+                beforeErrors = beforeErrorsCount,
+                afterErrors = errors,
+                beforeWarnings = beforeWarningsCount,
+                afterWarnings = warnings,
+                autoRepairs = finalModState.autoRepairsCount,
+                syncedEnvCount = syncedEnvCount,
+                syncedEndpoints = syncedEndpoints,
+                loopPasses = completedPasses,
+                usedAutoRetry = usedAutoRetry
+            )
+            val narrativeReply = com.valdevra.sdk.codegen.ValdevraAutoRepair.stripReasoningTags(
                 ProjectScaffolder.stripDirectives(rawResponse)
-            ).ifBlank {
+            ).trim().ifBlank {
                 buildString {
                     if (mutations.filesWritten.isNotEmpty()) {
                         append("Updated ${mutations.filesWritten.size} file(s): ${mutations.filesWritten.joinToString()}.")
                     }
                     if (mutations.filesPatched > 0) append(" Patched ${mutations.filesPatched} file(s).")
                     if (mutations.filesDeleted.isNotEmpty()) append(" Removed: ${mutations.filesDeleted.joinToString()}.")
-                    if (isEmpty() && totalUpdated == 0) append("No file mutations applied.")
+                    if (isEmpty() && totalUpdated == 0) append("Applied project checks and verified the workspace.")
                 }
             }
-
-            val finalModState = progressForKey(sessionKey)
+            val cleanReply = "$narrativeReply\n\n$verifiedImprovementReport"
             val modReport = buildFinalReport(
                 project = project,
                 framework = framework,
@@ -2205,17 +2395,32 @@ class AutonomousBuilderEngine(
         respectRequestParams: Boolean = false
     ): String {
         val sb = StringBuilder()
+        val baseTokens = progressForKey(sessionKey).tokensGenerated
+        var lastReportedTokens = baseTokens
         aiEngine.stream(provider, request, profile, autoFallback, respectRequestParams = respectRequestParams).collect { evt ->
             awaitIfPaused(sessionKey)
             when (evt) {
-                is AiStreamEvent.Delta -> sb.append(evt.text)
+                is AiStreamEvent.Delta -> {
+                    sb.append(evt.text)
+                    val deltaTok = if (evt.estimatedTokens > 0) evt.estimatedTokens.toLong()
+                        else (sb.length / 4).toLong()
+                    val liveTotal = baseTokens + deltaTok
+                    if (liveTotal - lastReportedTokens >= 16L) {
+                        lastReportedTokens = liveTotal
+                        updateSession(sessionKey) { curr ->
+                            curr.copy(tokensGenerated = liveTotal)
+                        }
+                    }
+                }
                 is AiStreamEvent.Completed -> {
                     if (sb.isEmpty() && evt.fullText.isNotEmpty()) {
                         sb.append(evt.fullText)
                     }
+                    val exactDelta = (evt.promptTokens + evt.completionTokens).toLong()
+                        .coerceAtLeast((sb.length / 4).toLong())
                     updateSession(sessionKey) { curr ->
                         curr.copy(
-                            tokensGenerated = curr.tokensGenerated + evt.promptTokens + evt.completionTokens,
+                            tokensGenerated = baseTokens + exactDelta,
                             providerName = evt.providerUsed.displayName,
                             modelName = evt.modelUsed
                         )

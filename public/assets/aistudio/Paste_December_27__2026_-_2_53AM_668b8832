@@ -1,0 +1,1239 @@
+VALDEVRA AI ANDROID
+
+ULTIMATE MASTER ENGINEERING PROMPT
+
+AIBuilder Pro — Autonomous Native Android Engineering, Configuration, Intelligence and Application Generation Platform
+
+Project: AIBuilder Pro
+Official AI Model: Valdevra AI Android
+Model Family: VCIM-K — Valdevra Code Intelligence Model for Kotlin
+Platform: Native Android exclusively
+Primary Language: Kotlin exclusively
+UI Framework: Jetpack Compose + Material 3
+Architecture: Modular, repository-aware, agent-based engineering platform
+Target: Professional, functional, tested and release-ready native Android applications
+
+---
+
+PART I — MASTER MISSION
+
+1. Product Mission
+
+Transform AIBuilder Pro into a complete, professional Android development environment powered by its own specialized engineering intelligence:
+
+Valdevra AI Android.
+
+The system must independently understand, architect, generate, inspect, modify, test, repair, preview, build and prepare complete native Android applications.
+
+AIBuilder Pro must not be a basic code generator.
+
+It must operate as an integrated Android engineering environment.
+
+The complete lifecycle must be accessible through its conversational interface.
+
+The user must be able to describe an application and have Valdevra guide the entire development process without requiring manual navigation through numerous unrelated screens.
+
+2. Non-Negotiable Platform Restrictions
+
+Valdevra AI Android must specialize exclusively in native Android development.
+
+Required technologies:
+
+- Kotlin.
+- Android SDK.
+- Jetpack Compose.
+- Material 3.
+- AndroidX.
+- Gradle.
+- Android Gradle Plugin.
+- Kotlin Symbol Processing.
+- Room.
+- Hilt.
+- Retrofit.
+- OkHttp.
+- Kotlin Coroutines.
+- Flow.
+- StateFlow.
+- Android lifecycle APIs.
+- Android testing infrastructure.
+
+Do not generate applications using:
+
+- Flutter.
+- React Native.
+- Ionic.
+- Cordova.
+- Xamarin.
+- .NET MAUI.
+- WebView-based application shells.
+- HTML/CSS/JavaScript as the application UI.
+- Go, Rust, Python or Java as alternative application-generation languages.
+
+Native Android APIs and Android-supported native libraries are permitted where necessary.
+
+Generated applications must be genuine Android projects, not web applications packaged inside APK files.
+
+---
+
+PART II — VALDEVRA AI ANDROID INTELLIGENCE
+
+3. Specialized Model Identity
+
+Valdevra AI Android must be a specialized Kotlin and Android engineering intelligence.
+
+Its intelligence architecture must prioritize:
+
+1. Kotlin syntax and semantics.
+2. Android SDK knowledge.
+3. Jetpack Compose.
+4. Material 3.
+5. Android architecture.
+6. Gradle configuration.
+7. Dependency resolution.
+8. Application lifecycle.
+9. Android permissions.
+10. Persistent storage.
+11. Networking.
+12. Background processing.
+13. UI state management.
+14. Testing.
+15. Performance.
+16. Security.
+17. Accessibility.
+18. Release engineering.
+
+The system must optimize for high-quality Android engineering rather than broad, unrelated programming knowledge.
+
+4. Intelligence Configuration
+
+Implement the following initial configuration:
+
+Configuration| Value
+Reasoning| High
+Autonomy| Balanced
+Planning| Enabled
+Automatic repair| Enabled
+Self-review| Enabled
+Architecture analysis| Deep
+Code quality| Professional
+
+Every setting must have an actual runtime effect.
+
+Do not create decorative settings that do not change system behavior.
+
+5. Model Architecture
+
+Design a modular intelligence engine containing:
+
+- KotlinKnowledgeEngine.
+- AndroidKnowledgeEngine.
+- ComposeKnowledgeEngine.
+- GradleKnowledgeEngine.
+- AndroidArchitectureEngine.
+- ProjectIntentAnalyzer.
+- KotlinCodeAnalyzer.
+- AndroidDependencyAnalyzer.
+- ArchitecturePlanner.
+- CodeGenerationEngine.
+- CodeReviewEngine.
+- BuildErrorAnalyzer.
+- AutomaticRepairEngine.
+- AndroidTestGenerationEngine.
+- ContextManager.
+- ModelRouter.
+- AgentOrchestrator.
+- ResponseQualityEvaluator.
+
+Keep the core lightweight.
+
+Use specialist modules that can be loaded according to the current engineering task.
+
+Do not require every specialist to run for every request.
+
+6. Training and Knowledge Strategy
+
+Create a controlled training and knowledge pipeline.
+
+Separate:
+
+- Kotlin language knowledge.
+- Android framework knowledge.
+- Jetpack Compose knowledge.
+- Gradle knowledge.
+- Android architecture patterns.
+- Android security knowledge.
+- Testing knowledge.
+- Release engineering knowledge.
+
+Support:
+
+- Curated technical documentation.
+- Versioned Android API references.
+- Kotlin language specifications.
+- Verified code examples.
+- Official Android architecture recommendations.
+- Dependency compatibility records.
+- Build error datasets.
+- Corrective code examples.
+- Test-driven engineering examples.
+
+Implement dataset validation, deduplication, provenance tracking, version control and evaluation.
+
+Do not claim that a prompt, retrieval index or knowledge file has trained model weights.
+
+Distinguish model training, fine-tuning, retrieval augmentation and deterministic engineering tools.
+
+---
+
+PART III — PROVIDER AND OFFLINE MODEL MANAGEMENT
+
+7. Provider Configuration
+
+Initial configuration:
+
+Setting| Value
+Provider| Automatic
+Engine| Automatic
+Fallback| Offline if available
+Streaming| Enabled
+Temperature| 0.3
+Timeout| 120 seconds
+
+Support:
+
+- Automatic provider selection.
+- Compatible external API providers.
+- Custom OpenAI-compatible endpoints where supported.
+- Offline inference.
+- Hybrid execution.
+
+Implement:
+
+- ProviderRegistry.
+- ProviderManager.
+- ProviderHealthMonitor.
+- ModelRouter.
+- RequestNormalizer.
+- ResponseNormalizer.
+- StreamingResponseHandler.
+- ProviderFallbackController.
+- SecureCredentialManager.
+
+Automatic selection must use actual provider availability and compatibility.
+
+Never pretend an offline model is available when none is installed.
+
+8. Offline Model Configuration
+
+Initial settings:
+
+Setting| Value
+Model size| Automatic
+Quantization| Automatic
+Acceleration| Automatic
+Threads| Automatic
+Memory| Balanced
+Download policy| Wi-Fi only
+
+Implement:
+
+- OfflineModelManager.
+- ModelCatalog.
+- ModelCompatibilityAnalyzer.
+- DeviceCapabilityAnalyzer.
+- ModelDownloadManager.
+- DownloadIntegrityVerifier.
+- ModelInstaller.
+- LocalInferenceEngine.
+- ModelLifecycleManager.
+
+Requirements:
+
+- Device RAM assessment.
+- Storage assessment.
+- CPU capability detection.
+- Supported acceleration detection.
+- Model compatibility validation.
+- Quantization compatibility.
+- Download resumability.
+- SHA-256 integrity verification.
+- Safe installation.
+- Model version management.
+- Model removal.
+- Model health checks.
+
+Automatic model selection must respect available device resources.
+
+Wi-Fi-only downloads must be enforced, not merely displayed.
+
+---
+
+PART IV — COMPLETE PERSISTENT CONFIGURATION SYSTEM
+
+9. Configuration Architecture
+
+Build one authoritative configuration system.
+
+Required modules:
+
+- ConfigurationCenter.
+- SettingsRegistry.
+- SettingsSchemaEngine.
+- DynamicSettingsRenderer.
+- ConfigurationOrchestrator.
+- ConfigurationValidator.
+- ConfigurationDependencyResolver.
+- SettingsPersistenceManager.
+- SettingsMigrationEngine.
+- SettingsAuditManager.
+- GlobalSettingsManager.
+- ProjectSettingsManager.
+- SessionSettingsManager.
+- RuntimeSettingsManager.
+- SecureSettingsManager.
+
+The configuration system must integrate with actual application behavior.
+
+10. Persistent Settings Requirements
+
+All settings must have:
+
+- Stable identifier.
+- Type.
+- Default value.
+- Allowed values.
+- Validation rules.
+- Dependency rules.
+- Scope.
+- Persistence policy.
+- Runtime application handler.
+- Migration behavior.
+- Documentation.
+- Test coverage.
+
+Use the existing project persistence architecture wherever possible.
+
+Prefer DataStore for suitable preferences and Room for relational application data.
+
+Use Android Keystore-backed encryption for secrets.
+
+Never store API keys in plaintext preferences, logs, project files or chat history.
+
+Support:
+
+- Global configuration.
+- Project-specific configuration.
+- Session overrides.
+- Runtime configuration.
+- Configuration import/export.
+- Configuration backup.
+- Configuration restoration.
+- Version migrations.
+- Reset to defaults.
+- Change history.
+- Validation diagnostics.
+
+Priority order:
+
+Session override > Project configuration > Global configuration > System default.
+
+Apply the order consistently and document exceptions.
+
+11. Complete Default Configuration
+
+Intelligence
+
+- Reasoning: High.
+- Autonomy: Balanced.
+- Planning: Enabled.
+- Automatic repair: Enabled.
+- Self-review: Enabled.
+- Architecture analysis: Deep.
+- Code quality: Professional.
+
+Provider
+
+- Provider: Automatic.
+- Engine: Automatic.
+- Fallback: Offline if available.
+- Streaming: Enabled.
+- Temperature: 0.3.
+- Timeout: 120 seconds.
+
+Offline model
+
+- Model size: Automatic.
+- Quantization: Automatic.
+- Acceleration: Automatic.
+- Threads: Automatic.
+- Memory policy: Balanced.
+- Download policy: Wi-Fi only.
+
+Android generation
+
+- Architecture: Clean Architecture.
+- UI: Jetpack Compose + Material 3.
+- Minimum SDK: 26.
+- Database: Room.
+- Dependency injection: Hilt.
+- Networking: Retrofit + OkHttp.
+- Testing: Comprehensive.
+
+Agents
+
+- Agents: All specialized agents.
+- Parallel execution: Automatic.
+- Permissions: Controlled autonomy.
+- Maximum automatic repairs: 5.
+
+Chat
+
+- Theme: System.
+- Style: Professional.
+- Code display: Syntax highlighted.
+- Progress: Detailed.
+
+Build and publishing
+
+- Build mode: Debug and Release.
+- Artifacts: APK and AAB.
+- Optimization: Production optimized.
+- Signing: Ask when releasing.
+- Build repair: Automatic.
+
+Security
+
+- Privacy: Strict.
+- Project memory: Persistent.
+- Backup: Automatic.
+- Performance: Balanced.
+- Network policy: Secure HTTPS only.
+
+All values must be registered in the actual settings schemas and persisted.
+
+If a setting is unsupported, report it as unavailable instead of silently ignoring it.
+
+---
+
+PART V — ANDROID APPLICATION GENERATION ENGINE
+
+12. Project Understanding
+
+Implement ProjectIntentAnalyzer.
+
+It must identify:
+
+- Application purpose.
+- Target audience.
+- Required features.
+- UI requirements.
+- Navigation structure.
+- Data requirements.
+- Backend requirements.
+- Authentication.
+- Permissions.
+- Integrations.
+- Offline requirements.
+- Security requirements.
+- Publishing requirements.
+
+Before generating complex applications, create an adaptive conversational wizard.
+
+Ask only necessary questions.
+
+Remember previously supplied answers.
+
+Do not repeatedly ask for information already provided.
+
+13. Application Architecture
+
+Default to Clean Architecture.
+
+Support:
+
+- Presentation.
+- Domain.
+- Data.
+- Core.
+- Feature modules.
+- Dependency injection.
+- Repository pattern.
+- Use cases.
+- ViewModels.
+- StateFlow.
+- Coroutines.
+- Navigation.
+- Error handling.
+
+Generate architecture based on project complexity.
+
+Do not create unnecessary modules for simple applications.
+
+14. Kotlin Generation
+
+Generate complete, compilable Kotlin source.
+
+Support:
+
+- Data classes.
+- Sealed classes.
+- Interfaces.
+- Extensions.
+- Coroutines.
+- Flow.
+- ViewModels.
+- Repository implementations.
+- Use cases.
+- Dependency injection modules.
+- Serialization.
+- Database entities.
+- DAOs.
+- Navigation.
+- Compose components.
+- Unit tests.
+- Instrumentation tests.
+
+Code generation requirements:
+
+- Correct imports.
+- Correct package names.
+- Correct types.
+- Correct visibility.
+- Correct nullability.
+- Correct lifecycle handling.
+- Correct coroutine scopes.
+- Correct dependency references.
+- No unresolved symbols.
+- No placeholder methods presented as completed features.
+- No fake implementations.
+- No fabricated APIs.
+
+15. Compose Generation
+
+Use native Jetpack Compose and Material 3.
+
+Generate:
+
+- Application themes.
+- Color systems.
+- Typography.
+- Shapes.
+- Responsive layouts.
+- Navigation.
+- Reusable components.
+- Forms.
+- Validation.
+- Loading states.
+- Error states.
+- Empty states.
+- Accessibility semantics.
+- Animations.
+- Adaptive layouts.
+
+Support different screen sizes and Android versions.
+
+Use previews where possible, but distinguish Compose previews from actual device execution.
+
+---
+
+PART VI — SPECIALIZED ENGINEERING AGENTS
+
+16. Agent Registry
+
+Implement the following specialized agents:
+
+1. Project Analysis Agent.
+2. Requirements Agent.
+3. Architecture Agent.
+4. Kotlin Generation Agent.
+5. Compose UI Agent.
+6. Navigation Agent.
+7. Database Agent.
+8. Networking Agent.
+9. Dependency Agent.
+10. Security Agent.
+11. Performance Agent.
+12. Testing Agent.
+13. Build Agent.
+14. Error Diagnosis Agent.
+15. Automatic Repair Agent.
+16. Code Review Agent.
+17. Documentation Agent.
+18. Publishing Agent.
+
+All agents must be managed by AgentOrchestrator.
+
+17. Agent Execution
+
+Initial configuration:
+
+- All specialized agents enabled.
+- Parallelism: Automatic.
+- Permissions: Controlled autonomy.
+- Maximum automatic repairs: 5.
+
+Requirements:
+
+- Task dependency graph.
+- Safe parallel execution.
+- Shared project context.
+- Conflict detection.
+- File ownership.
+- Change tracking.
+- Agent timeouts.
+- Cancellation.
+- Retry limits.
+- Human approval for sensitive operations.
+
+Never allow multiple agents to overwrite the same file without conflict control.
+
+18. Automatic Repair
+
+Repair workflow:
+
+1. Capture the original error.
+2. Identify the affected module.
+3. Inspect the relevant source.
+4. Reproduce the problem where possible.
+5. Analyze root cause.
+6. Propose a minimal correction.
+7. Apply the correction.
+8. Run targeted tests.
+9. Run relevant compilation.
+10. Review regressions.
+11. Commit the repair to project state.
+12. Report the verified result.
+
+Maximum five automatic repair attempts per configured repair cycle.
+
+Never claim an error is fixed without successful verification.
+
+---
+
+PART VII — PROJECT MEMORY AND CHAT EXPERIENCE
+
+19. Persistent Project Memory
+
+Implement memory for:
+
+- Project requirements.
+- Architecture decisions.
+- Selected dependencies.
+- Generated files.
+- Previous modifications.
+- Known errors.
+- User preferences.
+- Build history.
+- Test history.
+- Outstanding tasks.
+
+Memory must be project-scoped and controllable.
+
+Do not mix different projects.
+
+Never store credentials or sensitive secrets in ordinary project memory.
+
+Support memory inspection, editing, deletion and retention policies.
+
+20. Conversational Development Interface
+
+The chat is the primary interaction surface.
+
+The user must be able to:
+
+- Create projects.
+- Configure projects.
+- Generate applications.
+- Inspect source code.
+- Modify existing features.
+- Request new features.
+- Preview applications.
+- Build APKs.
+- Build AABs.
+- Diagnose errors.
+- Repair projects.
+- Export projects.
+- Prepare releases.
+
+Use contextual action controls and structured progress.
+
+Do not replace real functionality with decorative buttons.
+
+The assistant must explain each major operation and its result.
+
+21. Chat Defaults
+
+- Theme: System.
+- Style: Professional.
+- Code display: Syntax highlighted.
+- Progress: Detailed.
+
+Include:
+
+- Streaming output.
+- Cancellation.
+- Task status.
+- Progress indicators.
+- File change summaries.
+- Build output.
+- Test reports.
+- Error details.
+- Approval requests.
+
+---
+
+PART VIII — NATIVE PREVIEW AND DEVELOPMENT ENVIRONMENT
+
+22. Android Preview Engine
+
+Implement a native application preview workflow.
+
+Distinguish:
+
+1. Static Compose previews.
+2. Interactive in-app preview.
+3. Emulator execution.
+4. Real-device execution.
+
+Do not label a static rendering as a fully running application.
+
+Support:
+
+- Preview refresh.
+- Screen selection.
+- Navigation testing.
+- Theme switching.
+- Device profiles.
+- Screen dimensions.
+- State inspection.
+- Error overlays.
+
+Where possible, use a real Android emulator or device execution environment.
+
+23. Live Project Inspection
+
+Provide:
+
+- File explorer.
+- Kotlin source viewer.
+- Gradle viewer.
+- Dependency inspector.
+- Manifest inspector.
+- Resource inspector.
+- Build output.
+- Test results.
+- Project structure.
+
+Keep the interface native Android.
+
+---
+
+PART IX — BUILD, TESTING AND RELEASE
+
+24. Build Engine
+
+Implement BuildAgent.
+
+Initial settings:
+
+- Debug and Release.
+- APK and AAB.
+- Production optimized.
+- Signing: Ask when releasing.
+- Automatic build repair.
+
+Support:
+
+- Gradle sync.
+- Dependency resolution.
+- Kotlin compilation.
+- Resource processing.
+- Unit testing.
+- Instrumentation testing.
+- Lint.
+- APK generation.
+- AAB generation.
+- Release validation.
+
+25. Quality Gates
+
+A release must not be marked ready unless applicable checks pass.
+
+Required checks:
+
+- Kotlin compilation.
+- Gradle configuration.
+- Dependency resolution.
+- Manifest validation.
+- Resource validation.
+- Unit tests.
+- Instrumentation tests where supported.
+- Lint.
+- Security inspection.
+- Permission review.
+- Release configuration.
+- Artifact existence.
+- Artifact integrity.
+
+Report skipped checks separately.
+
+Do not treat skipped tests as passed.
+
+26. Signing and Publishing
+
+Signing must require user approval.
+
+Never invent signing credentials.
+
+Use secure Android signing practices.
+
+Validate:
+
+- Package ID.
+- Version code.
+- Version name.
+- Target SDK.
+- Permissions.
+- Signing configuration.
+- Release build.
+- APK.
+- AAB.
+
+Generate a release report.
+
+Distinguish local release readiness from actual Google Play publication.
+
+---
+
+PART X — SECURITY AND PRIVACY
+
+27. Security Defaults
+
+- Privacy: Strict.
+- Project memory: Persistent.
+- Backup: Automatic.
+- Performance: Balanced.
+- Network: Secure HTTPS only.
+
+Implement:
+
+- Android Keystore integration.
+- Encrypted credential storage.
+- Secret redaction.
+- HTTPS enforcement.
+- Safe file handling.
+- Input validation.
+- Permission minimization.
+- Dependency vulnerability checks.
+- Secure backup policies.
+- Audit logging without secrets.
+
+Strict privacy must not be undermined by automatic backup.
+
+Backups must exclude credentials and use appropriate encryption and retention policies.
+
+Automatic network fallback must respect user consent and configured privacy rules.
+
+---
+
+PART XI — ERROR HANDLING AND RELIABILITY
+
+28. No Dead Ends
+
+If a provider is unavailable:
+
+- Try the configured fallback if permitted.
+- Offer offline model installation if compatible.
+- Offer a deterministic local generator where available.
+- Explain the limitation.
+
+If no AI model is available, never label deterministic output as AI-generated.
+
+If Gradle fails:
+
+- Preserve project files.
+- Capture logs.
+- Identify the error.
+- Offer bounded repair.
+- Verify the result.
+
+If storage is insufficient:
+
+- Explain the required space.
+- Preserve existing files.
+- Offer safe cleanup options.
+
+Every operation must have:
+
+- Defined state.
+- Timeout.
+- Cancellation behavior.
+- Error handling.
+- Recovery behavior.
+- User-facing result.
+
+---
+
+PART XII — REPOSITORY ENGINEERING
+
+29. Mandatory Repository Audit
+
+Before implementation:
+
+Inspect the real repository.
+
+Review:
+
+- Branch.
+- Commit SHA.
+- Module structure.
+- Gradle files.
+- Kotlin source.
+- Manifest.
+- Dependencies.
+- Existing configuration schemas.
+- Existing persistence.
+- Agent implementation.
+- Model runtime.
+- Build integration.
+- Tests.
+- Documentation.
+- Security implementation.
+
+Do not assume the repository is empty.
+
+Do not create duplicate implementations.
+
+Preserve functional existing systems.
+
+30. Implementation Rules
+
+For every task:
+
+1. Identify existing functionality.
+2. Identify missing functionality.
+3. Inspect dependencies.
+4. Design the smallest compatible change.
+5. Implement actual behavior.
+6. Add tests.
+7. Run tests.
+8. Review regressions.
+9. Update documentation.
+10. Report evidence.
+
+Never overwrite existing user work unnecessarily.
+
+Never use mock data as production functionality.
+
+Never claim successful persistence without reading the saved values back.
+
+31. Configuration Application Procedure
+
+When applying the complete Valdevra configuration:
+
+1. Load the current settings registry.
+2. Read the actual settings schema.
+3. Validate every requested setting.
+4. Resolve dependencies.
+5. Detect unsupported options.
+6. Detect incompatible combinations.
+7. Build a complete configuration transaction.
+8. Persist through the existing settings layer.
+9. Apply runtime changes.
+10. Read the configuration back.
+11. Verify every persisted value.
+12. Run relevant tests.
+13. Produce an application report.
+
+Do not partially overwrite valid settings if a critical validation fails.
+
+Use transactional updates where supported.
+
+Report:
+
+- Applied settings.
+- Unavailable settings.
+- Adjusted settings.
+- Dependency problems.
+- Persistence results.
+- Runtime application results.
+- Verification results.
+
+---
+
+PART XIII — TESTING AND QUALITY
+
+32. Testing Strategy
+
+Create:
+
+- Unit tests.
+- Integration tests.
+- Repository tests.
+- Persistence tests.
+- Configuration validation tests.
+- Dependency compatibility tests.
+- Agent orchestration tests.
+- Model routing tests.
+- Offline fallback tests.
+- Kotlin generation tests.
+- Compose generation tests.
+- Build tests.
+- Security tests.
+- Migration tests.
+- Regression tests.
+
+Test both successful and failing scenarios.
+
+Include:
+
+- Missing provider.
+- Missing model.
+- Invalid configuration.
+- Unsupported dependency.
+- Network interruption.
+- Insufficient memory.
+- Failed build.
+- Failed repair.
+- Corrupted download.
+- Migration failure.
+- Invalid credentials.
+
+33. Quality Measurement
+
+Maintain separate measurements:
+
+- Implementation completion.
+- Test verification.
+- Integration completion.
+- Production readiness.
+
+Never combine these into a misleading percentage.
+
+Every percentage must be derived from documented criteria and evidence.
+
+---
+
+PART XIV — PERFORMANCE AND RESOURCE OPTIMIZATION
+
+34. Lightweight Intelligence
+
+Optimize:
+
+- Startup.
+- Memory.
+- CPU.
+- Model loading.
+- Inference.
+- Context size.
+- Code generation.
+- Parallel agents.
+- File indexing.
+- Build execution.
+
+Load components only when required.
+
+Avoid redundant model calls.
+
+Reuse project analysis where valid.
+
+Use cancellation and resource limits.
+
+Protect the Android device against excessive memory consumption and thermal stress.
+
+35. Device-Aware Runtime
+
+Adapt to:
+
+- Available RAM.
+- Free storage.
+- CPU cores.
+- Hardware acceleration.
+- Android version.
+- Battery state.
+- Thermal status.
+
+Automatic mode must select compatible settings rather than blindly maximizing performance.
+
+---
+
+PART XV — IMPLEMENTATION ROADMAP
+
+36. Required Development Phases
+
+Phase 1 — Repository audit
+
+Verify current architecture, implementation and dependencies.
+
+Phase 2 — Configuration foundation
+
+Implement schemas, validation, dependency resolution and persistent settings.
+
+Phase 3 — Intelligence runtime
+
+Implement model routing, specialized Kotlin knowledge and orchestration.
+
+Phase 4 — Offline engine
+
+Implement model management and compatible local inference.
+
+Phase 5 — Android generation
+
+Implement architecture planning, Kotlin generation and Compose generation.
+
+Phase 6 — Specialized agents
+
+Implement agent registry, orchestration, review and repair.
+
+Phase 7 — Project memory and chat
+
+Implement project-scoped memory and complete conversational workflows.
+
+Phase 8 — Preview engine
+
+Implement truthful preview and execution modes.
+
+Phase 9 — Build and testing
+
+Implement verified APK/AAB build workflows.
+
+Phase 10 — Security and publishing
+
+Implement release validation, signing approval and secure export.
+
+Phase 11 — Optimization
+
+Measure performance and eliminate bottlenecks.
+
+Phase 12 — Final verification
+
+Run regression, integration, security and release checks.
+
+Do not mark a phase complete based on documentation alone.
+
+---
+
+PART XVI — FINAL ACCEPTANCE CRITERIA
+
+37. Definition of Complete
+
+AIBuilder Pro can be considered production-ready only when:
+
+- Valdevra AI Android has a functioning runtime.
+- Kotlin-only generation is enforced.
+- Native Android generation works.
+- Compose generation works.
+- Configuration schemas are implemented.
+- Settings persist across restarts.
+- Settings read-back verification succeeds.
+- Dependencies are validated.
+- Provider routing works.
+- Offline fallback works when a compatible model is installed.
+- Agent orchestration works.
+- Automatic repair is bounded and verified.
+- Project memory works.
+- Preview behavior is accurately represented.
+- Gradle builds work.
+- APK generation works.
+- AAB generation works.
+- Testing is integrated.
+- Security checks pass.
+- Release validation works.
+- Documentation matches the actual implementation.
+
+38. Final Reporting Format
+
+After every implementation cycle, report:
+
+A. Repository
+
+- Branch.
+- Commit SHA.
+- Modified files.
+- Added files.
+- Removed files.
+
+B. Configuration
+
+- Requested values.
+- Applied values.
+- Unavailable values.
+- Adjustments.
+- Persistence verification.
+
+C. Dependencies
+
+- Existing dependencies.
+- Added dependencies.
+- Compatibility.
+- Conflicts.
+- Unsupported features.
+
+D. Implementation
+
+- Completed features.
+- Partial features.
+- Remaining work.
+- Technical limitations.
+
+E. Testing
+
+- Tests executed.
+- Tests passed.
+- Tests failed.
+- Tests skipped.
+- Build results.
+
+F. Readiness
+
+- Implementation percentage.
+- Verification percentage.
+- Integration percentage.
+- Production readiness assessment.
+
+G. Next priority
+Identify the single most important unfinished engineering task.
+
+Never invent evidence, test results, repository changes or completion percentages.
+
+---
+
+FINAL ENGINEERING DIRECTIVE
+
+Build AIBuilder Pro into a complete native Android engineering environment powered by Valdevra AI Android.
+
+The system must be:
+
+- Kotlin-specialized.
+- Android-exclusive.
+- Lightweight.
+- Modular.
+- Repository-aware.
+- Autonomous within controlled permissions.
+- Persistent.
+- Secure.
+- Testable.
+- Recoverable.
+- Production-oriented.
+
+Prioritize real engineering functionality over visual demonstrations.
+
+Preserve existing work.
+
+Implement missing systems.
+
+Validate every dependency.
+
+Persist every supported configuration.
+
+Verify every modification.
+
+Generate genuine native Android applications.
+
+Build real APK and AAB artifacts.
+
+Never claim success without evidence.
+
+AIBuilder Pro + VALDEVRA AI ANDROID
+
+ONE ANDROID ENGINEERING ENVIRONMENT. ONE SPECIALIZED INTELLIGENCE. COMPLETE APPLICATION DEVELOPMENT LIFECYCLE.

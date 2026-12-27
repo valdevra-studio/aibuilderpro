@@ -14,6 +14,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -47,8 +48,10 @@ import androidx.compose.material.icons.automirrored.rounded.Send
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AttachFile
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.ChatBubbleOutline
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.CloudOff
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -56,9 +59,11 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.Key
 import androidx.compose.material.icons.rounded.Menu
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.Mic
+import androidx.compose.material.icons.rounded.Quiz
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Stop
 import androidx.compose.material.icons.rounded.Wifi
@@ -109,19 +114,25 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.R
+import com.example.core.agent.continuous.ExecutionState
 import com.example.core.common.AiProviderType
 import com.example.core.common.FrameworkCategory
 import com.example.core.common.FrameworkType
 import com.example.core.common.GenerationStatus
+import com.example.core.common.PhaseState
 import com.example.core.database.ChatMessageEntity
 import com.example.core.database.ProjectEntity
+import com.example.core.storage.WorkspaceStorage
+import com.example.feature.preview.FullScreenLivePreviewDialog
 import com.example.ui.theme.AmberWarning
 import com.example.ui.theme.ElectricCyan
 import com.example.ui.theme.EmeraldSuccess
 import com.example.ui.theme.IndigoSpark
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.RoseError
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -130,6 +141,7 @@ import java.util.Locale
 @Composable
 fun ChatScreen(
     viewModel: ChatViewModel,
+    storage: WorkspaceStorage? = null,
     onOpenWorkspaceHub: () -> Unit,
     onOpenProjectFiles: (String) -> Unit,
     onOpenCodeEditor: (String) -> Unit,
@@ -151,6 +163,16 @@ fun ChatScreen(
     val continuousLiveOutput by viewModel.activeContinuousLiveOutput.collectAsStateWithLifecycle()
     val androidIdeas by viewModel.androidIdeas.collectAsStateWithLifecycle()
     val isLoadingMoreIdeas by viewModel.isLoadingMoreIdeas.collectAsStateWithLifecycle()
+    val restorePoints by viewModel.restorePoints.collectAsStateWithLifecycle()
+    val statusNotice by viewModel.statusNotice.collectAsStateWithLifecycle()
+    val wizardState by viewModel.wizardState.collectAsStateWithLifecycle()
+    val configuredProviderIds by viewModel.configuredProviderIds.collectAsStateWithLifecycle()
+    val hardwareStatus = remember(wizardState.isVisible, offlineState.isLoaded, isOnline) {
+        viewModel.hardwareSnapshot()
+    }
+    val recommendedPreset = remember(hardwareStatus.totalRamMb) {
+        viewModel.recommendedOfflinePreset()
+    }
 
     val effectiveProjectId = uiState.contextProjectId ?: settings.activeProjectId
     val activeProject = projects.firstOrNull { it.id == effectiveProjectId }
@@ -163,10 +185,135 @@ fun ChatScreen(
     var showProviderSheet by remember { mutableStateOf(false) }
     var showHistorySheet by remember { mutableStateOf(false) }
     var showNewProjectDialog by remember { mutableStateOf(false) }
+    var showFullScreenPreview by remember { mutableStateOf(false) }
+    var showRestorePointsSheet by remember { mutableStateOf(false) }
+    var rollbackRefreshNonce by remember { mutableIntStateOf(0) }
+    var stickyWorkspaceFileCount by remember(effectiveProjectId) { mutableIntStateOf(0) }
+
+    val latestSavedProgress = remember(messages, effectiveProjectId) {
+        messages.asReversed()
+            .asSequence()
+            .mapNotNull { viewModel.decodeProgress(it.progressJson) }
+            .firstOrNull { prog ->
+                effectiveProjectId.isNullOrBlank() || prog.projectId.isBlank() || prog.projectId == effectiveProjectId
+            }
+    }
+
+    val previewProjectId = activeProject?.id
+        ?: liveProgress.projectId.takeIf { it.isNotBlank() }
+        ?: activeContinuousSession?.projectId?.takeIf { it.isNotBlank() }
+
+    LaunchedEffect(
+        previewProjectId,
+        storage,
+        liveProgress.filesCreated,
+        liveProgress.filesModified,
+        activeContinuousSession?.checkpointVersion
+    ) {
+        if (storage != null && !previewProjectId.isNullOrBlank()) {
+            stickyWorkspaceFileCount = withContext(Dispatchers.IO) {
+                runCatching { storage.listSourcePaths(previewProjectId).size }.getOrDefault(0)
+            }
+        } else {
+            stickyWorkspaceFileCount = 0
+        }
+    }
+
+    val stickyBuildStatus = when {
+        activeContinuousSession != null && isContinuousRunning -> GenerationStatus.RUNNING
+        activeContinuousSession?.state == ExecutionState.PAUSED -> GenerationStatus.PAUSED
+        activeContinuousSession?.state == ExecutionState.FAILED -> GenerationStatus.FAILED
+        liveProgress.status == GenerationStatus.RUNNING -> GenerationStatus.RUNNING
+        liveProgress.status == GenerationStatus.PAUSED -> GenerationStatus.PAUSED
+        liveProgress.status == GenerationStatus.FAILED -> GenerationStatus.FAILED
+        uiState.isStreaming && activeProject != null && uiState.interactionMode == ChatInteractionMode.PROJECT -> GenerationStatus.RUNNING
+        stickyWorkspaceFileCount > 0 -> GenerationStatus.COMPLETED
+        latestSavedProgress?.status == GenerationStatus.COMPLETED -> GenerationStatus.COMPLETED
+        else -> GenerationStatus.IDLE
+    }
+
+    val stickyBuildPercent = when {
+        activeContinuousSession != null && isContinuousRunning -> activeContinuousSession!!.progressPercent
+        liveProgress.status == GenerationStatus.RUNNING || liveProgress.status == GenerationStatus.PAUSED -> liveProgress.progressPercent
+        uiState.isStreaming && uiState.interactionMode == ChatInteractionMode.PROJECT && uiState.generationProgressPercent > 0 -> uiState.generationProgressPercent
+        activeContinuousSession != null && activeContinuousSession!!.progressPercent > 0 -> activeContinuousSession!!.progressPercent
+        latestSavedProgress != null && latestSavedProgress.progressPercent > 0 -> latestSavedProgress.progressPercent
+        stickyWorkspaceFileCount > 0 -> 100
+        else -> 0
+    }.coerceIn(0, 100)
+
+    val stickyOperation = when {
+        activeContinuousSession != null && isContinuousRunning -> activeContinuousSession!!.currentOperation
+        liveProgress.status == GenerationStatus.RUNNING -> liveProgress.currentOperation
+        uiState.isStreaming && uiState.interactionMode == ChatInteractionMode.PROJECT -> "Improving app with your prompt..."
+        else -> ""
+    }
+
+    val stickyTotalFiles = maxOf(
+        stickyWorkspaceFileCount,
+        liveProgress.totalFiles,
+        latestSavedProgress?.totalFiles ?: 0
+    )
+
+    val stickyCurrentFile = when {
+        activeContinuousSession != null && isContinuousRunning ->
+            activeContinuousSession!!.currentFile
+        else -> liveProgress.currentFile
+    }
+
+    val stickyActivePhaseTitle = liveProgress.phases
+        .firstOrNull { it.status == PhaseState.IN_PROGRESS }
+        ?.title.orEmpty()
+
+    val stickyTokensGenerated = maxOf(
+        if (activeContinuousSession != null && isContinuousRunning) activeContinuousSession!!.totalTokensUsed else 0L,
+        liveProgress.tokensGenerated,
+        uiState.generationTokens.toLong(),
+        if (stickyBuildStatus != GenerationStatus.RUNNING) {
+            maxOf(
+                activeContinuousSession?.totalTokensUsed ?: 0L,
+                latestSavedProgress?.tokensGenerated ?: 0L
+            )
+        } else 0L
+    )
+
+    val stickyFilesCreated = if (liveProgress.status == GenerationStatus.RUNNING || liveProgress.filesCreated > 0) {
+        liveProgress.filesCreated
+    } else latestSavedProgress?.filesCreated ?: 0
+
+    val stickyFilesModified = if (liveProgress.status == GenerationStatus.RUNNING || liveProgress.filesModified > 0) {
+        liveProgress.filesModified
+    } else latestSavedProgress?.filesModified ?: 0
+
+    val stickyErrors = if (liveProgress.status == GenerationStatus.RUNNING) {
+        liveProgress.errorCount
+    } else latestSavedProgress?.errorCount ?: liveProgress.errorCount
+
+    val stickyWarnings = if (liveProgress.status == GenerationStatus.RUNNING) {
+        liveProgress.warningCount
+    } else latestSavedProgress?.warningCount ?: liveProgress.warningCount
+
+    val stickyQuality = maxOf(liveProgress.qualityScore, latestSavedProgress?.qualityScore ?: 0)
+    val stickyModelLabel = when {
+        liveProgress.modelName.isNotBlank() -> liveProgress.modelName
+        activeProvider.isOffline -> offlineState.loadedModelName ?: "Offline AI"
+        else -> settings.activeModelId.ifBlank { activeProvider.displayName }
+    }
+
+    val showStickyProjectBlock = activeProject != null ||
+        (activeContinuousSession != null && isContinuousRunning) ||
+        liveProgress.status == GenerationStatus.RUNNING ||
+        liveProgress.status == GenerationStatus.PAUSED
 
     val listState = rememberLazyListState()
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
+
+    LaunchedEffect(statusNotice) {
+        val msg = statusNotice ?: return@LaunchedEffect
+        snackbarHostState.showSnackbar(msg)
+        viewModel.consumeStatusNotice()
+    }
 
     val imagePicker = rememberLauncherForActivityResult(
         ActivityResultContracts.PickVisualMedia()
@@ -200,9 +347,13 @@ fun ChatScreen(
         liveProgress.status,
         activeContinuousSession?.sessionId,
         activeContinuousSession?.state,
-        activeContinuousSession?.checkpointVersion
+        activeContinuousSession?.checkpointVersion,
+        wizardState.isVisible,
+        wizardState.step
     ) {
-        val totalItems = messages.size + (if (activeContinuousSession != null) 1 else 0)
+        val totalItems = messages.size +
+            (if (activeContinuousSession != null) 1 else 0) +
+            (if (wizardState.isVisible) 1 else 0)
         if (totalItems > 0) {
             listState.animateScrollToItem((totalItems - 1).coerceAtLeast(0))
         }
@@ -240,10 +391,13 @@ fun ChatScreen(
                 text = uiState.inputText,
                 attachments = uiState.attachments,
                 isStreaming = uiState.isStreaming,
-                showBuildToggle = activeProject == null,
+                interactionMode = uiState.interactionMode,
+                activeProjectName = activeProject?.name,
+                showBuildToggle = activeProject == null && uiState.interactionMode == ChatInteractionMode.PROJECT,
                 forceNewBuild = uiState.forceNewBuild,
                 continuousEngineMode = uiState.continuousEngineMode,
                 preferredFramework = uiState.preferredFramework,
+                onSelectInteractionMode = viewModel::setInteractionMode,
                 onToggleForceNewBuild = viewModel::toggleForceNewBuild,
                 onToggleContinuousMode = viewModel::toggleContinuousEngineMode,
                 onSelectFramework = viewModel::setPreferredFramework,
@@ -264,6 +418,13 @@ fun ChatScreen(
                     }
                 },
                 onRemoveAttachment = viewModel::removeAttachment,
+                onOpenSetupWizard = {
+                    viewModel.openSetupWizard(
+                        step = ChatWizardStep.OVERVIEW,
+                        pendingPrompt = uiState.inputText.takeIf { it.isNotBlank() }
+                    )
+                },
+                onOpenPlanWizard = { viewModel.openProjectPlanWizard(uiState.inputText) },
                 onSend = { viewModel.sendMessage() },
                 onStop = { viewModel.cancelGeneration() }
             )
@@ -353,17 +514,93 @@ fun ChatScreen(
                     }
                 }
 
-                if (messages.isEmpty() && !uiState.isStreaming && activeContinuousSession == null) {
-                    EmptyChatHero(
-                        activeProject = activeProject,
-                        ideas = androidIdeas,
-                        isLoadingMoreIdeas = isLoadingMoreIdeas,
-                        onLoadMoreIdeas = { viewModel.loadMoreAndroidIdeas() },
-                        onQuickPrompt = { prompt -> viewModel.sendMessage(prompt) },
-                        modifier = Modifier
-                            .weight(1f)
-                            .fillMaxWidth()
+                if (showStickyProjectBlock) {
+                    ActiveProjectBlockCard(
+                        project = activeProject,
+                        projectNameFallback = liveProgress.projectName.ifBlank {
+                            activeContinuousSession?.projectName.orEmpty()
+                        },
+                        buildPercent = stickyBuildPercent,
+                        buildStatus = stickyBuildStatus,
+                        currentOperation = stickyOperation,
+                        currentFile = stickyCurrentFile,
+                        activePhaseTitle = stickyActivePhaseTitle,
+                        tokensGenerated = stickyTokensGenerated,
+                        filesCreated = stickyFilesCreated,
+                        filesModified = stickyFilesModified,
+                        totalFiles = stickyTotalFiles,
+                        errorCount = stickyErrors,
+                        warningCount = stickyWarnings,
+                        qualityScore = stickyQuality,
+                        modelLabel = stickyModelLabel,
+                        restorePointsCount = restorePoints.size,
+                        canPreview = storage != null && !previewProjectId.isNullOrBlank(),
+                        canRestore = activeProject != null,
+                        onOpenFullPreview = { showFullScreenPreview = true },
+                        onOpenRestorePoints = { showRestorePointsSheet = true },
+                        onOpenFiles = {
+                            if (!previewProjectId.isNullOrBlank()) {
+                                onOpenProjectFiles(previewProjectId)
+                            }
+                        },
+                        onOpenStudio = {
+                            if (!previewProjectId.isNullOrBlank()) {
+                                onOpenCodeEditor(previewProjectId)
+                            }
+                        },
+                        onQuickImprove = { prompt -> viewModel.sendMessage(prompt) }
                     )
+                }
+
+                if (messages.isEmpty() && !uiState.isStreaming && activeContinuousSession == null) {
+                    if (wizardState.isVisible) {
+                        Column(
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                                .verticalScroll(rememberScrollState())
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            InChatSetupWizardCard(
+                                wizard = wizardState,
+                                hardware = hardwareStatus,
+                                isOnline = isOnline,
+                                offlineState = offlineState,
+                                recommendedPreset = recommendedPreset,
+                                catalogPresets = viewModel.offlinePresets,
+                                configuredProviderIds = configuredProviderIds,
+                                onSelectStep = viewModel::selectWizardStep,
+                                onSelectProvider = viewModel::selectWizardProvider,
+                                onApiKeyChange = viewModel::updateWizardApiKey,
+                                onTestKey = viewModel::testWizardApiKey,
+                                onSaveKeyAndContinue = viewModel::saveWizardApiKeyAndContinue,
+                                onDownloadPreset = viewModel::downloadAndLoadOfflineModel,
+                                onCancelDownload = viewModel::cancelOfflineDownload,
+                                onLoadInstalledModel = viewModel::loadInstalledOfflineModelAndContinue,
+                                onRunLocalZeroToken = { viewModel.runLocalZeroTokenAndContinue() },
+                                onUpdatePlan = viewModel::updateWizardPlan,
+                                onSubmitPlan = viewModel::submitProjectPlanWizard,
+                                onOpenSettingsFallback = {
+                                    viewModel.dismissSetupWizard()
+                                    onOpenSettings()
+                                },
+                                onDismiss = viewModel::dismissSetupWizard,
+                                activeProjectName = activeProject?.name
+                            )
+                        }
+                    } else {
+                        EmptyChatHero(
+                            activeProject = activeProject,
+                            ideas = androidIdeas,
+                            isLoadingMoreIdeas = isLoadingMoreIdeas,
+                            onLoadMoreIdeas = { viewModel.loadMoreAndroidIdeas() },
+                            onQuickPrompt = { prompt -> viewModel.sendMessage(prompt) },
+                            modifier = Modifier
+                                .weight(1f)
+                                .fillMaxWidth()
+                        )
+                    }
                 } else {
                     LazyColumn(
                         state = listState,
@@ -465,6 +702,36 @@ fun ChatScreen(
                                         }
                                     )
                                 }
+                            }
+                        }
+                        if (wizardState.isVisible) {
+                            item(key = "in_chat_setup_wizard") {
+                                InChatSetupWizardCard(
+                                    wizard = wizardState,
+                                    hardware = hardwareStatus,
+                                    isOnline = isOnline,
+                                    offlineState = offlineState,
+                                    recommendedPreset = recommendedPreset,
+                                    catalogPresets = viewModel.offlinePresets,
+                                    configuredProviderIds = configuredProviderIds,
+                                    onSelectStep = viewModel::selectWizardStep,
+                                    onSelectProvider = viewModel::selectWizardProvider,
+                                    onApiKeyChange = viewModel::updateWizardApiKey,
+                                    onTestKey = viewModel::testWizardApiKey,
+                                    onSaveKeyAndContinue = viewModel::saveWizardApiKeyAndContinue,
+                                    onDownloadPreset = viewModel::downloadAndLoadOfflineModel,
+                                    onCancelDownload = viewModel::cancelOfflineDownload,
+                                    onLoadInstalledModel = viewModel::loadInstalledOfflineModelAndContinue,
+                                    onRunLocalZeroToken = { viewModel.runLocalZeroTokenAndContinue() },
+                                    onUpdatePlan = viewModel::updateWizardPlan,
+                                    onSubmitPlan = viewModel::submitProjectPlanWizard,
+                                    onOpenSettingsFallback = {
+                                        viewModel.dismissSetupWizard()
+                                        onOpenSettings()
+                                    },
+                                    onDismiss = viewModel::dismissSetupWizard,
+                                    activeProjectName = activeProject?.name
+                                )
                             }
                         }
                     }
@@ -860,6 +1127,46 @@ fun ChatScreen(
             dismissButton = {
                 TextButton(onClick = { showNewProjectDialog = false }) { Text("Cancel") }
             }
+        )
+    }
+
+    // Restore Points & Rollback Sheet
+    if (showRestorePointsSheet && activeProject != null) {
+        RestorePointsSheet(
+            projectName = activeProject.name,
+            restorePoints = restorePoints,
+            isBuilding = stickyBuildStatus == GenerationStatus.RUNNING,
+            onCreateRestorePoint = { label -> viewModel.createRestorePoint(label) },
+            onRollback = { commit ->
+                viewModel.rollbackToRestorePoint(commit)
+                rollbackRefreshNonce++
+            },
+            onDismiss = { showRestorePointsSheet = false }
+        )
+    }
+
+    // Full-Screen Real-Time Native Android Preview
+    if (showFullScreenPreview && storage != null && !previewProjectId.isNullOrBlank()) {
+        FullScreenLivePreviewDialog(
+            projectId = previewProjectId,
+            projectName = activeProject?.name?.ifBlank { liveProgress.projectName }
+                ?: liveProgress.projectName.ifBlank { "Android App" },
+            storage = storage,
+            isBuilding = stickyBuildStatus == GenerationStatus.RUNNING,
+            buildPercent = stickyBuildPercent,
+            liveOperation = stickyOperation,
+            liveCurrentFile = stickyCurrentFile,
+            tokensGenerated = stickyTokensGenerated,
+            errorCount = stickyErrors,
+            externalRefreshNonce = liveProgress.filesCreated +
+                liveProgress.filesModified +
+                rollbackRefreshNonce +
+                (activeContinuousSession?.checkpointVersion ?: 0),
+            onOpenRestorePoints = if (activeProject != null) {
+                { showRestorePointsSheet = true }
+            } else null,
+            onSendImprovePrompt = { prompt -> viewModel.sendMessage(prompt) },
+            onDismiss = { showFullScreenPreview = false }
         )
     }
 }
@@ -1494,10 +1801,13 @@ private fun ChatComposerBar(
     text: String,
     attachments: List<PendingAttachment>,
     isStreaming: Boolean,
+    interactionMode: ChatInteractionMode,
+    activeProjectName: String?,
     showBuildToggle: Boolean,
     forceNewBuild: Boolean,
     continuousEngineMode: Boolean,
     preferredFramework: FrameworkType?,
+    onSelectInteractionMode: (ChatInteractionMode) -> Unit,
     onToggleForceNewBuild: () -> Unit,
     onToggleContinuousMode: () -> Unit,
     onSelectFramework: (FrameworkType?) -> Unit,
@@ -1506,9 +1816,12 @@ private fun ChatComposerBar(
     onAttachImage: () -> Unit,
     onVoiceInput: () -> Unit,
     onRemoveAttachment: (String) -> Unit,
+    onOpenSetupWizard: () -> Unit,
+    onOpenPlanWizard: () -> Unit,
     onSend: () -> Unit,
     onStop: () -> Unit
 ) {
+    val isChatOnly = interactionMode == ChatInteractionMode.CHAT_ONLY
     var isPromptExpanded by remember { mutableStateOf(false) }
     var showFrameworkPicker by remember { mutableStateOf(false) }
     val hasText = text.isNotEmpty()
@@ -1555,7 +1868,12 @@ private fun ChatComposerBar(
                 color = MaterialTheme.colorScheme.surfaceContainer,
                 border = BorderStroke(
                     width = 1.dp,
-                    color = if (hasText) ElectricCyan.copy(alpha = 0.5f) else MaterialTheme.colorScheme.outline
+                    color = when {
+                        hasText && isChatOnly -> IndigoSpark.copy(alpha = 0.6f)
+                        hasText -> ElectricCyan.copy(alpha = 0.5f)
+                        isChatOnly -> IndigoSpark.copy(alpha = 0.32f)
+                        else -> MaterialTheme.colorScheme.outline
+                    }
                 )
             ) {
                 Column(modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp)) {
@@ -1613,10 +1931,17 @@ private fun ChatComposerBar(
                         decorationBox = { inner ->
                             if (!hasText) {
                                 Text(
-                                    text = if (forceNewBuild) {
-                                        "Describe the Android app to scaffold & generate..."
-                                    } else {
-                                        "Describe an Android app to build, or ask to edit code..."
+                                    text = when {
+                                        isChatOnly && !activeProjectName.isNullOrBlank() ->
+                                            "Just chat about $activeProjectName (no files changed)..."
+                                        isChatOnly ->
+                                            "Just talk with AI — ask, plan, or get code help..."
+                                        forceNewBuild ->
+                                            "Describe the Android app to scaffold & generate..."
+                                        !activeProjectName.isNullOrBlank() ->
+                                            "Improve, fix, or add features in $activeProjectName..."
+                                        else ->
+                                            "Describe an Android app to build, or switch to Just Chat..."
                                     },
                                     style = MaterialTheme.typography.bodyLarge,
                                     color = MaterialTheme.colorScheme.onSurfaceVariant
@@ -1626,18 +1951,68 @@ private fun ChatComposerBar(
                         }
                     )
 
-                    FlowRow(
+                    Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .horizontalScroll(rememberScrollState())
                             .padding(top = 2.dp, bottom = 2.dp),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
                     ) {
+                        InputChip(
+                            selected = !isChatOnly,
+                            onClick = { onSelectInteractionMode(ChatInteractionMode.PROJECT) },
+                            label = {
+                                Text(
+                                    text = "Project",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.Code,
+                                    contentDescription = "Work in Project mode",
+                                    modifier = Modifier.size(14.dp),
+                                    tint = if (!isChatOnly) ElectricCyan else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            },
+                            modifier = Modifier.testTag("chat_mode_project_tag")
+                        )
+                        InputChip(
+                            selected = isChatOnly,
+                            onClick = { onSelectInteractionMode(ChatInteractionMode.CHAT_ONLY) },
+                            label = {
+                                Text(
+                                    text = "Chat",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.ChatBubbleOutline,
+                                    contentDescription = "Just Chat mode",
+                                    modifier = Modifier.size(14.dp),
+                                    tint = if (isChatOnly) IndigoSpark else MaterialTheme.colorScheme.onSurfaceVariant
+                                )
+                            },
+                            modifier = Modifier.testTag("chat_mode_talk_tag")
+                        )
                         if (showBuildToggle) {
                             InputChip(
                                 selected = forceNewBuild,
                                 onClick = onToggleForceNewBuild,
-                                label = { Text("Build App", style = MaterialTheme.typography.labelSmall) },
+                                label = {
+                                    Text(
+                                        text = "Build App",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                },
                                 leadingIcon = {
                                     Icon(
                                         Icons.Rounded.AutoAwesome,
@@ -1649,12 +2024,21 @@ private fun ChatComposerBar(
                                 modifier = Modifier.testTag("force_new_build_chip")
                             )
                         }
-                        InputChip(
-                            selected = continuousEngineMode,
-                            onClick = onToggleContinuousMode,
-                            label = { Text("Continuous", style = MaterialTheme.typography.labelSmall) },
-                            modifier = Modifier.testTag("continuous_mode_chip")
-                        )
+                        if (!isChatOnly) {
+                            InputChip(
+                                selected = continuousEngineMode,
+                                onClick = onToggleContinuousMode,
+                                label = {
+                                    Text(
+                                        text = "Continuous",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                },
+                                modifier = Modifier.testTag("continuous_mode_chip")
+                            )
+                        }
                         if (showBuildToggle) {
                             val stackLabel = preferredFramework?.displayName?.substringBefore(" (") ?: "Auto Stack"
                             InputChip(
@@ -1665,6 +2049,7 @@ private fun ChatComposerBar(
                                         text = if (preferredFramework != null) "Stack: $stackLabel" else "Stack: Auto",
                                         style = MaterialTheme.typography.labelSmall,
                                         maxLines = 1,
+                                        softWrap = false,
                                         overflow = TextOverflow.Ellipsis
                                     )
                                 },
@@ -1684,6 +2069,50 @@ private fun ChatComposerBar(
                                     )
                                 },
                                 modifier = Modifier.testTag("target_framework_chip")
+                            )
+                        }
+                        InputChip(
+                            selected = false,
+                            onClick = onOpenSetupWizard,
+                            label = {
+                                Text(
+                                    text = "Setup",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
+                            },
+                            leadingIcon = {
+                                Icon(
+                                    Icons.Rounded.Key,
+                                    contentDescription = "Open in-chat AI setup wizard",
+                                    modifier = Modifier.size(14.dp),
+                                    tint = ElectricCyan
+                                )
+                            },
+                            modifier = Modifier.testTag("chat_open_setup_wizard_chip")
+                        )
+                        if (!isChatOnly) {
+                            InputChip(
+                                selected = false,
+                                onClick = onOpenPlanWizard,
+                                label = {
+                                    Text(
+                                        text = "Plan",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                },
+                                leadingIcon = {
+                                    Icon(
+                                        Icons.Rounded.Quiz,
+                                        contentDescription = "Open app planning wizard",
+                                        modifier = Modifier.size(14.dp),
+                                        tint = AmberWarning
+                                    )
+                                },
+                                modifier = Modifier.testTag("chat_open_plan_wizard_chip")
                             )
                         }
                     }

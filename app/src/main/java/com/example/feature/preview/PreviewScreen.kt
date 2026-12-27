@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.ContentCopy
 import androidx.compose.material.icons.rounded.DeleteSweep
 import androidx.compose.material.icons.rounded.ErrorOutline
+import androidx.compose.material.icons.rounded.Fullscreen
 import androidx.compose.material.icons.rounded.PhoneAndroid
 import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.Route
@@ -180,6 +181,7 @@ fun PreviewScreen(
     var refreshNonce by remember { mutableIntStateOf(0) }
     var releaseDetailsExpanded by remember { mutableStateOf(false) }
     var showRecordEvidenceDialog by remember { mutableStateOf(false) }
+    var showFullScreenLivePreview by remember { mutableStateOf(false) }
     var recordedEvidence by remember { mutableStateOf(ReleaseBuildEvidence()) }
     val consoleLogs = remember { mutableStateListOf<String>() }
     var jsReplInput by remember { mutableStateOf("") }
@@ -302,6 +304,12 @@ fun PreviewScreen(
                         }
                     },
                     actions = {
+                        IconButton(
+                            onClick = { showFullScreenLivePreview = true },
+                            modifier = Modifier.testTag("preview_open_fullscreen_topbar_button")
+                        ) {
+                            Icon(Icons.Rounded.Fullscreen, contentDescription = "Open full-screen live preview")
+                        }
                         IconButton(onClick = { refreshNonce++ }) {
                             Icon(Icons.Rounded.Refresh, contentDescription = "Reload preview")
                         }
@@ -344,6 +352,17 @@ fun PreviewScreen(
                     }
                 }
                 if (embeddedInWorkspace) {
+                    IconButton(
+                        onClick = { showFullScreenLivePreview = true },
+                        modifier = Modifier.testTag("preview_open_fullscreen_button")
+                    ) {
+                        Icon(
+                            Icons.Rounded.Fullscreen,
+                            contentDescription = "Open full-screen live preview",
+                            tint = ElectricCyan,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
                     IconButton(onClick = { refreshNonce++ }) {
                         Icon(Icons.Rounded.Refresh, contentDescription = "Reload preview", modifier = Modifier.size(18.dp))
                     }
@@ -1391,6 +1410,16 @@ fun PreviewScreen(
                     snackbarHostState.showSnackbar("Saved verification evidence for fingerprint ${updated.sourceFingerprint}.")
                 }
             }
+        )
+    }
+
+    if (showFullScreenLivePreview) {
+        FullScreenLivePreviewDialog(
+            projectId = projectId,
+            projectName = project?.name?.takeIf { it.isNotBlank() } ?: projectId,
+            storage = storage,
+            externalRefreshNonce = refreshNonce,
+            onDismiss = { showFullScreenLivePreview = false }
         )
     }
 }

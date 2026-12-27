@@ -3115,21 +3115,25 @@ import androidx.compose.runtime.Composable
     @Test
     fun appCheckInit_skipsGracefullyWhenFirebaseAppUninitialized() {
         org.robolectric.shadows.ShadowLog.clear()
-        val prevApps = com.google.firebase.FirebaseApp.getApps(context)
-        if (prevApps.isEmpty()) {
-            com.example.core.security.configureAppCheck(context, null)
-            val appCheckLogs = org.robolectric.shadows.ShadowLog.getLogsForTag("AppCheckInit")
-            assertFalse(
-                "AppCheckInit must not log IllegalStateException when FirebaseApp is uninitialized",
-                appCheckLogs.any { it.throwable is IllegalStateException }
-            )
+        com.example.core.security.configureAppCheck(context, null)
+        val appCheckLogs = org.robolectric.shadows.ShadowLog.getLogsForTag("AppCheckInit")
+        assertFalse(
+            "AppCheckInit must not log IllegalStateException when FirebaseApp is initialized or absent",
+            appCheckLogs.any { it.throwable is IllegalStateException }
+        )
+        if (com.google.firebase.FirebaseApp.getApps(context).isEmpty()) {
             assertTrue(
-                "AppCheckInit should log a clean warning skipping initialization",
+                "AppCheckInit should log a clean warning skipping initialization when unconfigured",
                 appCheckLogs.any { it.type == android.util.Log.WARN && it.msg.contains("skipping App Check", ignoreCase = true) }
             )
         } else {
-            // If FirebaseApp was already initialized in this JVM, still verify no crash occurs.
-            com.example.core.security.configureAppCheck(context, null)
+            assertTrue(
+                "AppCheckInit should complete App Check setup cleanly when google-services resources are present. Logs: ${appCheckLogs.map { it.msg }}",
+                appCheckLogs.any {
+                    it.msg.contains("AppCheckProviderFactory installed", ignoreCase = true) ||
+                        it.msg.contains("recaptcha_site_key", ignoreCase = true)
+                }
+            )
         }
     }
 
@@ -4031,6 +4035,156 @@ import androidx.compose.runtime.Composable
         val notDebuggableItem = gate.playReadiness.firstOrNull { it.id == "not_debuggable" }
         assertNotNull("ReleaseGate checklist should include not_debuggable item", notDebuggableItem)
         assertFalse("not_debuggable checklist item must fail", notDebuggableItem!!.passed)
+    }
+
+    @Test
+    fun masterBenchmark_verifiesCalculatorRoomApiAndInlineManifestRepair() {
+        val env = valdevra.detectBuildEnvironment()
+
+        // Test A: Basic native Android Calculator app
+        val calc = com.valdevra.sdk.codegen.ValdevraZeroTokenAppGenerator.generateFullApp(
+            "CalcPro",
+            "Simple offline calculator app with clean Compose UI"
+        )
+        val calcQg = com.valdevra.sdk.testing.ValdevraQualityGate.evaluate("bench_calc", calc.files)
+        val calcSec = com.valdevra.sdk.security.ValdevraSecurityAuditor.auditFiles(calc.files)
+        val calcGate = com.valdevra.sdk.testing.ValdevraReleaseGate.evaluate("bench_calc", "CalcPro", calc.files)
+        assertTrue("Calculator Quality Gate must pass: ${calcQg.checks}", calcQg.gatePassed)
+        assertTrue("Calculator Security Audit must pass", calcSec.passed)
+        assertEquals(com.valdevra.sdk.testing.ReleaseGateStatus.GENERATED, calcGate.currentStatus)
+
+        // Test B: Room Task Manager + Preview Studio target inspection
+        val tasks = com.valdevra.sdk.codegen.ValdevraZeroTokenAppGenerator.generateFullApp(
+            "TaskVault",
+            "Offline task manager with Room database, ViewModel, CRUD, and reminders"
+        )
+        val taskQg = com.valdevra.sdk.testing.ValdevraQualityGate.evaluate("bench_tasks", tasks.files)
+        val taskPreview = com.valdevra.sdk.preview.ValdevraPreviewEngine.inspect("bench_tasks", tasks.files, env)
+        assertTrue("Task Manager Quality Gate must pass: ${taskQg.checks}", taskQg.gatePassed)
+        assertTrue(tasks.files.values.any { it.contains("@Entity") })
+        assertTrue(tasks.files.values.any { it.contains("@Dao") })
+        assertTrue("Preview Studio must detect Compose screens", taskPreview.screenCount >= 1)
+
+        // Test C: REST API app with HTTPS-only manifest & zero hardcoded secrets
+        val apiApp = com.valdevra.sdk.codegen.ValdevraZeroTokenAppGenerator.generateFullApp(
+            "SyncFeed",
+            "Offline-first notes app with REST API sync and Retrofit service"
+        )
+        val apiQg = com.valdevra.sdk.testing.ValdevraQualityGate.evaluate("bench_api", apiApp.files)
+        val apiSec = com.valdevra.sdk.security.ValdevraSecurityAuditor.auditFiles(apiApp.files)
+        val apiManifest = apiApp.files["app/src/main/AndroidManifest.xml"].orEmpty()
+        assertTrue("API app Quality Gate must pass: ${apiQg.checks}", apiQg.gatePassed)
+        assertTrue("API app Security Audit must pass", apiSec.passed)
+        assertTrue(apiManifest.contains("android.permission.INTERNET"))
+        assertTrue(apiManifest.contains("""android:usesCleartextTraffic="false""""))
+
+        // Test E: Automatic repair on minified single-line broken manifest (strips inline broad storage perm)
+        val brokenInline = mapOf(
+            "app/src/main/java/com/bench/fix/MainActivity.kt" to
+                "package com.bench.fix\nimport android.os.Bundle\nimport androidx.activity.ComponentActivity\nclass MainActivity : ComponentActivity() { override fun onCreate(s: Bundle?) { super.onCreate(s) } }\n",
+            "app/src/main/AndroidManifest.xml" to
+                """<manifest xmlns:android="http://schemas.android.com/apk/res/android"><uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" /><application android:label="Bench" android:usesCleartextTraffic="true" android:allowBackup="true"><activity android:name=".MainActivity"><intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter></activity></application></manifest>"""
+        )
+        val patch = com.valdevra.sdk.codegen.ValdevraZeroTokenEngine.makeProductionReady("BenchInlineFix", brokenInline)
+        val repairedFiles = LinkedHashMap(brokenInline).apply { putAll(patch.filesToWrite) }
+        val repairedManifest = repairedFiles["app/src/main/AndroidManifest.xml"].orEmpty()
+        val repairedQg = com.valdevra.sdk.testing.ValdevraQualityGate.evaluate("bench_inline_fix", repairedFiles)
+        val repairedSec = com.valdevra.sdk.security.ValdevraSecurityAuditor.auditFiles(repairedFiles)
+        val repairedGate = com.valdevra.sdk.testing.ValdevraReleaseGate.evaluate("bench_inline_fix", "BenchInlineFix", repairedFiles)
+        assertFalse("Inline READ_EXTERNAL_STORAGE must be stripped", repairedManifest.contains("READ_EXTERNAL_STORAGE"))
+        assertTrue(repairedManifest.contains("""android:usesCleartextTraffic="false""""))
+        assertTrue(repairedManifest.contains("""android:allowBackup="false""""))
+        assertTrue(repairedManifest.contains("""android:exported="true""""))
+        assertTrue("Repaired workspace Quality Gate must pass: ${repairedQg.checks}", repairedQg.gatePassed)
+        assertTrue("Repaired workspace Security Audit must pass", repairedSec.passed)
+        assertTrue(repairedGate.playReadiness.first { it.id == "release_minify" }.passed)
+    }
+
+    @Test
+    fun securityAuditor_and_qualityGate_catchNewRisksAndIgnoreComments() {
+        val riskyFiles = mapOf(
+            "app/src/main/java/com/risk/WebHelper.kt" to """
+                package com.risk
+                fun configure(webView: Any, db: Any, userId: String) {
+                    val mode = "MIXED_CONTENT_ALWAYS_ALLOW"
+                    webView.addJavascriptInterface(object {}, "Android")
+                    db.rawQuery("SELECT * FROM users WHERE id = " + userId, null)
+                    db.execSQL("DELETE FROM notes WHERE id = ${'$'}userId")
+                }
+            """.trimIndent(),
+            "app/src/main/AndroidManifest.xml" to """
+                <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+                    <!-- <uses-permission android:name="android.permission.READ_EXTERNAL_STORAGE" /> -->
+                    <!-- <activity android:name=".OldActivity"><intent-filter><action android:name="android.intent.action.MAIN" /></intent-filter></activity> -->
+                    <application android:label="SafeComments" android:usesCleartextTraffic="false" android:allowBackup="false">
+                        <activity android:name=".MainActivity" android:exported="true">
+                            <intent-filter>
+                                <action android:name="android.intent.action.MAIN" />
+                                <category android:name="android.intent.category.LAUNCHER" />
+                            </intent-filter>
+                        </activity>
+                    </application>
+                </manifest>
+            """.trimIndent()
+        )
+        val sec = com.valdevra.sdk.security.ValdevraSecurityAuditor.auditFiles(riskyFiles)
+        assertFalse("Security audit must fail on mixed content, JS bridge, and SQLi", sec.passed)
+        assertTrue(sec.findings.any { it.id.startsWith("webview_mixed_content") })
+        assertTrue(sec.findings.any { it.id.startsWith("webview_js_bridge") })
+        assertTrue(sec.findings.count { it.id.startsWith("sql_injection_concat") } == 2)
+        assertFalse("Commented-out READ_EXTERNAL_STORAGE must not trigger alert", sec.findings.any { it.id.startsWith("broad_storage_perm") })
+
+        val qg = com.valdevra.sdk.testing.ValdevraQualityGate.evaluate("comment_safe", riskyFiles)
+        assertTrue(
+            "Commented-out <activity> missing android:exported must not fail manifest_exported_hygiene",
+            qg.checks.first { it.id == "manifest_exported_hygiene" }.passed
+        )
+    }
+
+    @Test
+    fun zeroToken_hardensOnlyReleaseBuildType_and_errorAnalyzerClassifiesGradleConflicts() {
+        val gradle = """
+            plugins { id("com.android.application") }
+            android {
+                defaultConfig {
+                    targetSdk = 35
+                }
+                buildTypes {
+                    debug {
+                        isMinifyEnabled = false
+                    }
+                    release {
+                        isMinifyEnabled = false
+                    }
+                }
+            }
+            dependencies {
+                implementation("androidx.core:core-ktx:1.15.0")
+            }
+        """.trimIndent()
+        val files = mapOf(
+            "app/src/main/java/com/demo/r8/MainActivity.kt" to
+                "package com.demo.r8\nimport androidx.activity.ComponentActivity\nclass MainActivity : ComponentActivity()\n",
+            "app/src/main/AndroidManifest.xml" to
+                """<manifest xmlns:android="http://schemas.android.com/apk/res/android"><application android:label="R8Demo" android:usesCleartextTraffic="false" android:allowBackup="false"><activity android:name=".MainActivity" android:exported="true"><intent-filter><action android:name="android.intent.action.MAIN" /><category android:name="android.intent.category.LAUNCHER" /></intent-filter></activity></application></manifest>""",
+            "app/build.gradle.kts" to gradle
+        )
+        val patch = com.valdevra.sdk.codegen.ValdevraZeroTokenEngine.makeProductionReady("R8Demo", files)
+        val hardenedGradle = patch.filesToWrite["app/build.gradle.kts"].orEmpty()
+        val debugBlock = Regex("""debug\s*\{[\s\S]*?\}""").find(hardenedGradle)?.value.orEmpty()
+        val releaseBlock = Regex("""release\s*\{[\s\S]*?\}""").find(hardenedGradle)?.value.orEmpty()
+        assertTrue("debug block must keep isMinifyEnabled = false", debugBlock.contains("isMinifyEnabled = false"))
+        assertTrue("release block must enable isMinifyEnabled = true", releaseBlock.contains("isMinifyEnabled = true"))
+        assertTrue("release block must enable isShrinkResources = true", releaseBlock.contains("isShrinkResources = true"))
+
+        val dupDiags = com.valdevra.sdk.diagnostics.ValdevraErrorAnalyzer.analyze("Duplicate class com.foo.Bar found in modules a.jar and b.jar")
+        assertEquals(com.valdevra.sdk.diagnostics.ErrorCategory.GRADLE_DEPENDENCY, dupDiags.first().category)
+
+        val mergerDiags = com.valdevra.sdk.diagnostics.ValdevraErrorAnalyzer.analyze("Manifest merger failed : Attribute application@label value=(@string/app_name)")
+        assertEquals(com.valdevra.sdk.diagnostics.ErrorCategory.RESOURCE_MANIFEST, mergerDiags.first().category)
+
+        val kspDiags = com.valdevra.sdk.diagnostics.ValdevraErrorAnalyzer.analyze("e: [ksp] Task :app:kspDebugKotlin failed for Room annotation processor")
+        assertEquals(com.valdevra.sdk.diagnostics.ErrorCategory.GRADLE_DEPENDENCY, kspDiags.first().category)
     }
 }
 

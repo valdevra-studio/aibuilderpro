@@ -542,11 +542,11 @@ private fun ZeroTokenReportCard(
                     "${before.passedCount}/${before.totalCount} → ${qg.passedCount}/${qg.totalCount}"
                 } ?: "${qg.passedCount}/${qg.totalCount}"
                 Text(
-                    "Quality Gate: $gateDelta (${if (qg.gatePassed) "PASSED" else "NEEDS_ATTENTION"}) · Security: ${if (report.securityPassed) "PASSED" else "${report.securityFindingsCount} finding(s)"}",
+                    "Quality Gate: $gateDelta (${if (qg.gatePassed) "PASSED" else "NEEDS_ATTENTION"}) · Security: ${if (report.securityPassed) "PASSED" else "${report.securityFindingsCount} finding(s)"}\nRelease Gate: GENERATED (static only — run CI/Gradle build & tests for BUILD_VERIFIED / RELEASE_READY)",
                     style = MaterialTheme.typography.labelSmall,
                     fontFamily = FontFamily.Monospace,
                     color = if (qg.gatePassed) EmeraldSuccess else RoseError,
-                    modifier = Modifier.fillMaxWidth().padding(10.dp)
+                    modifier = Modifier.fillMaxWidth().padding(10.dp).testTag("zero_token_release_gate_note")
                 )
             }
 
@@ -629,6 +629,7 @@ private fun formatReportMarkdown(report: ZeroTokenRunReport): String = buildStri
     appendLine("- **Changes:** ${report.addedPaths.size} added, ${report.updatedPaths.size} updated")
     appendLine("- **Quality Gate:** ${report.qualityGateAfter.passedCount}/${report.qualityGateAfter.totalCount} (${if (report.qualityGateAfter.gatePassed) "PASSED" else "NEEDS_ATTENTION"})")
     appendLine("- **Security:** ${if (report.securityPassed) "PASSED" else "ISSUES FOUND"} (${report.securityFindingsCount} finding(s))")
+    appendLine("- **Release Gate:** GENERATED (static only — record external Gradle/CI build, test, and signing evidence for BUILD_VERIFIED / RELEASE_READY)")
     if (report.steps.isNotEmpty()) {
         appendLine()
         appendLine("## Steps")

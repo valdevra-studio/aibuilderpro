@@ -194,6 +194,12 @@ object ValdevraErrorAnalyzer {
             ErrorCategory.NULL_POINTER to "Use safe calls (?.), Elvis defaults (?:), or verify lifecycle initialization before dereferencing."
         "securityexception" in lower || "permission denied" in lower ->
             ErrorCategory.PERMISSION_SECURITY to "Declare the permission in AndroidManifest.xml and request runtime permission in Compose before calling the API."
+        "duplicate class" in lower || "found in modules" in lower ->
+            ErrorCategory.GRADLE_DEPENDENCY to "Exclude the conflicting transitive artifact or align dependency versions via your version catalog / BOM."
+        "manifest merger failed" in lower ->
+            ErrorCategory.RESOURCE_MANIFEST to "Inspect merged manifest conflicts and add tools:replace or align conflicting attribute values across libraries."
+        "[ksp]" in lower || ("ksp" in lower && ("error" in lower || "failed" in lower)) || "annotation processor" in lower ->
+            ErrorCategory.GRADLE_DEPENDENCY to "Ensure the KSP plugin version matches the Kotlin version in gradle/libs.versions.toml and review annotated Room/Serialization classes."
         "sqlite" in lower || "room" in lower || "schema" in lower || "cannot verify the data integrity" in lower ->
             ErrorCategory.ROOM_SCHEMA to "Bump Room database version and add a Migration or verify column/entity definitions."
         "could not resolve" in lower || "gradle" in lower || "incompatible" in lower && "kotlin" in lower ->

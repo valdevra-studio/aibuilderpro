@@ -151,10 +151,12 @@ object ValdevraQualityGate {
 
         // 7. Android 12+ manifest android:exported check for components declaring <intent-filter>
         val componentBlockRegex = Regex("""<(activity|service|receiver)\b([\s\S]*?)>([\s\S]*?)</\1>""", RegexOption.IGNORE_CASE)
+        val xmlCommentRegex = Regex("""<!--[\s\S]*?-->""")
         val manifestExportViolations = files.entries
             .filter { (p, _) -> p.substringAfterLast('/').equals("AndroidManifest.xml", ignoreCase = true) }
             .flatMap { (p, content) ->
-                componentBlockRegex.findAll(content).mapNotNull { m ->
+                val activeXml = xmlCommentRegex.replace(content, "")
+                componentBlockRegex.findAll(activeXml).mapNotNull { m ->
                     val attrs = m.groupValues[2]
                     val body = m.groupValues[3]
                     if (body.contains("<intent-filter", ignoreCase = true) &&

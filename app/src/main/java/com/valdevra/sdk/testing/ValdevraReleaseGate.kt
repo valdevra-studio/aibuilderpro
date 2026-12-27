@@ -202,12 +202,17 @@ object ValdevraReleaseGate {
             ),
             PlayReadinessItem(
                 id = "release_minify",
-                title = "R8 minification & ProGuard rules",
-                passed = hasProguard && (appGradle.contains("isMinifyEnabled = true") || appGradle.contains("minifyEnabled true")),
-                detail = if (hasProguard && (appGradle.contains("isMinifyEnabled = true") || appGradle.contains("minifyEnabled true"))) {
-                    "Release minify and proguard-rules.pro configured."
+                title = "R8 minify, shrinking & ProGuard",
+                passed = hasProguard &&
+                    (appGradle.contains("isMinifyEnabled = true") || appGradle.contains("minifyEnabled true")) &&
+                    (appGradle.contains("isShrinkResources = true") || appGradle.contains("shrinkResources true")),
+                detail = if (hasProguard &&
+                    (appGradle.contains("isMinifyEnabled = true") || appGradle.contains("minifyEnabled true")) &&
+                    (appGradle.contains("isShrinkResources = true") || appGradle.contains("shrinkResources true"))
+                ) {
+                    "Release minify, resource shrinking, and proguard-rules.pro configured."
                 } else {
-                    "Configure isMinifyEnabled = true and app/proguard-rules.pro for release builds."
+                    "Configure isMinifyEnabled = true, isShrinkResources = true, and app/proguard-rules.pro for release builds."
                 },
                 required = false
             ),

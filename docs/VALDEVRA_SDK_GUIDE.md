@@ -88,3 +88,22 @@ val best = valdevra.agentRegistry.findBestAgentFor(setOf(AgentCapability.COMPOSE
 - **Log redaction:** `ValdevraObservability` and `ValdevraAgentEvaluator` redact secret-like tokens automatically.
 - **Honest build reporting:** `ValdevraBuildEnvDetector` inspects `java.home`, `ANDROID_SDK_ROOT`, and Gradle availability on the device and reports truthfully when export/remote CI is required.
 - **Cost transparency:** `ValdevraModelRouter.estimateCostUsd(...)` is labeled estimate-only from a static reference table; recorded provider usage lives in Room `usage_metrics`.
+
+## 5. Verified Implementation Status & Known Limitations
+
+Every subsystem reports status honestly — generated projects stay at `GENERATED` until real Gradle/CI compilation, test execution, and signing evidence are recorded.
+
+| Capability | Status | Verification / External Requirement |
+| --- | --- | --- |
+| Requirement Analyzer & Project Architecture Planner | Implemented | Verified in unit tests (`ValdevraSdkAcceptanceTest`) |
+| Zero-Tokens Native Android App Generator & Synthesizer | Implemented | Verified (Calculator, Room Task Manager, REST API, Compose M3, 7/7 Quality Gate) |
+| Zero-Tokens Auto-Repair & Inline Manifest Hardening | Implemented | Verified (strips inline broad storage permissions, enforces HTTPS & `android:exported`, R8 minify + shrinking) |
+| Security Auditor (Secrets, TLS, DCL, WebView, SQLi, Play Policy) | Implemented | Verified with comment-safe scanning and Markdown reports |
+| Quality Gate (7 Checks) & Release Gate (4 Lifecycle Stages) | Implemented | Verified with SHA-256 `sourceFingerprint` staleness invalidation |
+| Preview SDK Mode A (`COMPOSE_COMPONENT_PREVIEW`) | Implemented | Extracts `@Composable` screens, `@Preview` annotations, actions & state hooks |
+| Preview SDK Mode B/C (Full Emulator / Physical Device APK Install) | Blocked by external runtime | Requires Android Studio/emulator, connected physical device, or Remote CI build server |
+| On-Device Signed APK / AAB Compilation | Blocked by external runtime | Export ZIP to Android Studio or trigger HTTPS Remote CI webhook (`.github/workflows/android-ci.yml`) |
+| On-Device LiteRT-LM Local Inference | Partially implemented | Engine wired (`LiteRtOfflineEngine`); requires user-supplied/imported `.litertlm` model weights |
+| Independent Valdevra Model Weights Training | Not implemented in-app | Requires external GPU training cluster, licensed corpus, evaluation harness, and quantized export |
+| Maven Central Publication | Reference script only | Use `docs/valdevra-publishing.gradle.kts` with verified signing keys outside source control |
+

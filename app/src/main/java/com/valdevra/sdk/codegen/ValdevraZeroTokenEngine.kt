@@ -73,7 +73,7 @@ data class ZeroTokenRunReport(
 object ValdevraZeroTokenEngine {
 
     private val broadStoragePermRegex = Regex(
-        """^\s*<uses-permission[^>]*android:name="android\.permission\.(?:READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE|READ_MEDIA_IMAGES|READ_MEDIA_VIDEO|MANAGE_EXTERNAL_STORAGE)"[^>]*/?>\s*\n?""",
+        """<uses-permission[^>]*android:name="android\.permission\.(?:READ_EXTERNAL_STORAGE|WRITE_EXTERNAL_STORAGE|READ_MEDIA_IMAGES|READ_MEDIA_VIDEO|MANAGE_EXTERNAL_STORAGE)"[^>]*/?>\s*\n?""",
         setOf(RegexOption.MULTILINE, RegexOption.IGNORE_CASE)
     )
     private val supportedRepairExts = setOf("kt", "java", "kts", "js", "ts", "tsx", "jsx", "py", "xml", "json", "css")
@@ -601,8 +601,36 @@ object ValdevraZeroTokenEngine {
     }
 
     private fun ensureReleaseBuildTypeHardening(gradle: String): String {
-        if (gradle.contains("isMinifyEnabled = true") || gradle.contains("minifyEnabled true")) return gradle
-        if (gradle.contains("buildTypes {") || gradle.contains("buildTypes{")) return gradle
+        val releaseRegex = Regex("""((?:getByName\(\s*"release"\s*\)|release)\s*\{)([\s\S]*?)(\n\s*\})""")
+        var updated = gradle
+        val releaseMatch = releaseRegex.find(updated)
+        if (releaseMatch != null) {
+            var body = releaseMatch.groupValues[2]
+            if (body.contains("isMinifyEnabled = false")) {
+                body = body.replace("isMinifyEnabled = false", "isMinifyEnabled = true")
+            }
+            if (body.contains("minifyEnabled false")) {
+                body = body.replace("minifyEnabled false", "minifyEnabled true")
+            }
+            if (body.contains("isShrinkResources = false")) {
+                body = body.replace("isShrinkResources = false", "isShrinkResources = true")
+            }
+            if (body.contains("shrinkResources false")) {
+                body = body.replace("shrinkResources false", "shrinkResources true")
+            }
+            if (body.contains("isMinifyEnabled = true") && !body.contains("isShrinkResources = true")) {
+                body = body.replaceFirst(
+                    "isMinifyEnabled = true",
+                    "isMinifyEnabled = true\n            isShrinkResources = true"
+                )
+            }
+            updated = updated.replaceRange(
+                releaseMatch.range,
+                "${releaseMatch.groupValues[1]}$body${releaseMatch.groupValues[3]}"
+            )
+        }
+        if (updated.contains("isMinifyEnabled = true") || updated.contains("minifyEnabled true")) return updated
+        if (updated.contains("buildTypes {") || updated.contains("buildTypes{")) return updated
         val marker = "\n    compileOptions {"
         val block = """
 
@@ -616,18 +644,18 @@ object ValdevraZeroTokenEngine {
             )
         }
     }"""
-        return if (gradle.contains(marker)) {
-            gradle.replaceFirst(marker, "$block$marker")
+        return if (updated.contains(marker)) {
+            updated.replaceFirst(marker, "$block$marker")
         } else {
-            val androidClose = gradle.indexOf("\ndependencies")
+            val androidClose = updated.indexOf("\ndependencies")
             if (androidClose > 0) {
-                val beforeAndroidClose = gradle.substring(0, androidClose).trimEnd()
+                val beforeAndroidClose = updated.substring(0, androidClose).trimEnd()
                 val lastBrace = beforeAndroidClose.lastIndexOf('}')
                 if (lastBrace > 0) {
                     beforeAndroidClose.substring(0, lastBrace).trimEnd() + block + "\n}\n\n" +
-                        gradle.substring(androidClose).trimStart()
-                } else gradle
-            } else gradle
+                        updated.substring(androidClose).trimStart()
+                } else updated
+            } else updated
         }
     }
 }

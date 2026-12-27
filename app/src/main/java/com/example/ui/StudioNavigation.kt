@@ -98,7 +98,9 @@ fun StudioNavHost(container: AppContainer) {
             hardwareMonitor = container.hardwareMonitor,
             aiEngine = container.unifiedAiEngine,
             builderEngine = container.autonomousBuilderEngine,
-            continuousCore = container.continuousGenerationCore
+            continuousCore = container.continuousGenerationCore,
+            vault = container.keystoreVault,
+            valdevra = container.valdevra
         )
     )
 
@@ -122,6 +124,7 @@ fun StudioNavHost(container: AppContainer) {
         composable<ChatRoute> {
             ChatScreen(
                 viewModel = chatViewModel,
+                storage = container.workspaceStorage,
                 onOpenWorkspaceHub = { navController.navigate(WorkspaceHubRoute) },
                 onOpenProjectFiles = { pid -> navigateToWorkspace(pid, WorkspaceToolTab.FILES) },
                 onOpenCodeEditor = { pid -> navigateToWorkspace(pid, WorkspaceToolTab.EDITOR) },

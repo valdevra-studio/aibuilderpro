@@ -10,6 +10,7 @@ import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
 import com.example.core.agent.AutonomousBuilderEngine
+import com.example.core.agent.ImprovementSummaryBuilder
 import com.example.core.agent.continuous.ApprovalPolicyConfig
 import com.example.core.agent.continuous.ContinuousGenerationCore
 import com.example.core.agent.continuous.ContinuousGenerationSession
@@ -21,9 +22,12 @@ import com.example.core.ai.AiChatTurn
 import com.example.core.ai.AiRequest
 import com.example.core.ai.AiStreamEvent
 import com.example.core.ai.UnifiedAiEngine
+import com.example.core.ai.offline.InstalledOfflineModel
 import com.example.core.ai.offline.OfflineEngineState
+import com.example.core.ai.offline.OfflineModelPreset
 import com.example.core.common.AiProviderType
 import com.example.core.common.BuildProgressState
+import com.example.core.common.DeviceHardwareStatus
 import com.example.core.common.FrameworkType
 import com.example.core.common.GenerationStatus
 import com.example.core.common.HardwareMonitor
@@ -31,8 +35,13 @@ import com.example.core.common.SettingsPreferences
 import com.example.core.common.StudioSettings
 import com.example.core.database.ChatMessageEntity
 import com.example.core.database.ConversationSummary
+import com.example.core.database.GitCommitEntity
 import com.example.core.database.ProjectEntity
 import com.example.core.database.StudioRepository
+import com.example.core.security.KeystoreVault
+import com.valdevra.sdk.Valdevra
+import com.valdevra.sdk.core.ValdevraResult
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
@@ -62,11 +71,17 @@ data class PendingAttachment(
     val bitmap: Bitmap? = null
 )
 
+enum class ChatInteractionMode(val label: String, val shortHint: String) {
+    PROJECT("Work in Project", "Builds & edits project files"),
+    CHAT_ONLY("Just Chat", "Talk, plan & ask without changing files")
+}
+
 data class ChatUiState(
     val conversationId: String = "conv_auto_default",
     val contextProjectId: String? = null,
     val inputText: String = "",
     val attachments: List<PendingAttachment> = emptyList(),
+    val interactionMode: ChatInteractionMode = ChatInteractionMode.PROJECT,
     val forceNewBuild: Boolean = false,
     val preferredFramework: FrameworkType? = null,
     val continuousEngineMode: Boolean = false,
@@ -98,7 +113,9 @@ class ChatViewModel(
     private val hardwareMonitor: HardwareMonitor,
     private val aiEngine: UnifiedAiEngine,
     private val builderEngine: AutonomousBuilderEngine,
-    private val continuousCore: ContinuousGenerationCore? = null
+    private val continuousCore: ContinuousGenerationCore? = null,
+    private val vault: KeystoreVault? = null,
+    private val valdevra: Valdevra? = null
 ) : ViewModel() {
 
     private val initialAutoConvId = "conv_auto_${UUID.randomUUID().toString().take(8)}"
@@ -188,6 +205,545 @@ class ChatViewModel(
         .distinctUntilChanged()
         .flatMapLatest { convId -> repository.observeMessages(convId) }
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    val restorePoints: StateFlow<List<GitCommitEntity>> = combine(
+        _uiState.map { it.contextProjectId }.distinctUntilChanged(),
+        settings.map { it.activeProjectId }.distinctUntilChanged()
+    ) { ctxPid, settingsPid -> ctxPid ?: settingsPid }
+        .distinctUntilChanged()
+        .flatMapLatest { pid ->
+            if (pid.isNullOrBlank()) flowOf(emptyList())
+            else repository.observeGitCommits(pid)
+        }
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptyList())
+
+    private val _statusNotice = MutableStateFlow<String?>(null)
+    val statusNotice: StateFlow<String?> = _statusNotice.asStateFlow()
+
+    val configuredProviderIds: StateFlow<Set<String>> =
+        (vault?.observeConfiguredProviders() ?: flowOf(emptySet()))
+            .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000), emptySet())
+
+    private val _wizardState = MutableStateFlow(ChatWizardState())
+    val wizardState: StateFlow<ChatWizardState> = _wizardState.asStateFlow()
+
+    val offlinePresets: List<OfflineModelPreset>
+        get() = aiEngine.offlineEngine.recommendedPresets
+
+    fun hardwareSnapshot(): DeviceHardwareStatus = hardwareMonitor.snapshot()
+
+    fun recommendedOfflinePreset(): OfflineModelPreset =
+        aiEngine.offlineEngine.recommendedPresetForDevice(hardwareMonitor.snapshot().totalRamMb)
+
+    fun consumeStatusNotice() {
+        _statusNotice.value = null
+    }
+
+    fun openSetupWizard(
+        step: ChatWizardStep = ChatWizardStep.OVERVIEW,
+        pendingPrompt: String? = null,
+        friendlyNote: String? = null
+    ) {
+        aiEngine.offlineEngine.refreshInstalledModels()
+        val seedPrompt = pendingPrompt ?: _wizardState.value.pendingPrompt
+        val suggestedName = seedPrompt?.let { ChatSetupWizardHelper.extractSuggestedAppName(it) }.orEmpty()
+        _wizardState.update { current ->
+            current.copy(
+                isVisible = true,
+                step = step,
+                pendingPrompt = seedPrompt,
+                friendlyNote = friendlyNote,
+                inlineStatus = null,
+                planAnswers = if (current.planAnswers.appName.isBlank() && suggestedName.isNotBlank()) {
+                    current.planAnswers.copy(appName = suggestedName)
+                } else current.planAnswers
+            )
+        }
+    }
+
+    fun openProjectPlanWizard(seedPrompt: String = _uiState.value.inputText) {
+        val trimmed = seedPrompt.trim()
+        val suggestedName = ChatSetupWizardHelper.extractSuggestedAppName(trimmed)
+        _wizardState.update { current ->
+            current.copy(
+                isVisible = true,
+                step = ChatWizardStep.PROJECT_PLAN,
+                pendingPrompt = trimmed.ifBlank { current.pendingPrompt },
+                friendlyNote = "Answer a few quick choices and I'll generate a tailored native Android app.",
+                inlineStatus = null,
+                planAnswers = current.planAnswers.copy(appName = suggestedName)
+            )
+        }
+    }
+
+    fun dismissSetupWizard() {
+        _wizardState.update { it.copy(isVisible = false, apiKeyInput = "", inlineStatus = null) }
+    }
+
+    fun selectWizardStep(step: ChatWizardStep) {
+        if (step == ChatWizardStep.OFFLINE_MODEL) {
+            aiEngine.offlineEngine.refreshInstalledModels()
+        }
+        _wizardState.update { it.copy(step = step, inlineStatus = null) }
+    }
+
+    fun selectWizardProvider(provider: AiProviderType) {
+        _wizardState.update {
+            it.copy(
+                selectedProvider = provider,
+                selectedModelId = provider.defaultModel,
+                apiKeyInput = "",
+                inlineStatus = null
+            )
+        }
+    }
+
+    fun updateWizardApiKey(value: String) {
+        _wizardState.update { it.copy(apiKeyInput = value, inlineStatus = null) }
+    }
+
+    fun updateWizardPlan(plan: ProjectPlanAnswers) {
+        _wizardState.update { it.copy(planAnswers = plan) }
+    }
+
+    fun testWizardApiKey() {
+        val snap = _wizardState.value
+        val provider = snap.selectedProvider
+        val keyOverride = snap.apiKeyInput.trim().takeIf { it.isNotBlank() }
+        viewModelScope.launch {
+            _wizardState.update { it.copy(isTestingConnection = true, inlineStatus = "Testing connection to ${provider.displayName}...", inlineStatusIsPositive = true) }
+            val result = aiEngine.testProviderConnection(
+                provider = provider,
+                modelId = snap.selectedModelId,
+                apiKeyOverride = keyOverride
+            )
+            _wizardState.update {
+                it.copy(
+                    isTestingConnection = false,
+                    inlineStatus = result.message,
+                    inlineStatusIsPositive = result.success
+                )
+            }
+        }
+    }
+
+    fun saveWizardApiKeyAndContinue() {
+        val snap = _wizardState.value
+        val provider = snap.selectedProvider
+        val rawKey = snap.apiKeyInput.trim()
+        val pending = snap.pendingPrompt
+
+        viewModelScope.launch {
+            _wizardState.update { it.copy(isSavingOrLoading = true, inlineStatus = null) }
+            val result = runCatching {
+                if (provider.requiresApiKey) {
+                    val v = vault ?: throw IllegalStateException("Secure vault unavailable on this screen.")
+                    if (rawKey.isNotBlank()) {
+                        v.saveProviderKey(provider.id, rawKey)
+                    } else if (v.getProviderKey(provider.id).isBlank()) {
+                        throw IllegalStateException("Paste an API key for ${provider.displayName} to continue.")
+                    }
+                }
+                settingsPrefs.setActiveProvider(provider, snap.selectedModelId.ifBlank { provider.defaultModel })
+            }
+            result.onSuccess {
+                // Immediately wipe raw key from in-memory UI state
+                _wizardState.update {
+                    it.copy(
+                        isVisible = false,
+                        isSavingOrLoading = false,
+                        apiKeyInput = "",
+                        pendingPrompt = null,
+                        inlineStatus = null
+                    )
+                }
+                _statusNotice.value = "Connected ${provider.displayName} — ready right in chat!"
+                if (!pending.isNullOrBlank()) {
+                    sendMessage(overridePrompt = pending)
+                }
+            }.onFailure { err ->
+                _wizardState.update {
+                    it.copy(
+                        isSavingOrLoading = false,
+                        inlineStatus = err.localizedMessage ?: "Could not save provider key.",
+                        inlineStatusIsPositive = false
+                    )
+                }
+            }
+        }
+    }
+
+    fun downloadAndLoadOfflineModel(preset: OfflineModelPreset) {
+        val pending = _wizardState.value.pendingPrompt
+        viewModelScope.launch {
+            _wizardState.update {
+                it.copy(
+                    inlineStatus = "Downloading ${preset.displayName} right inside chat...",
+                    inlineStatusIsPositive = true
+                )
+            }
+            val dlResult = aiEngine.offlineEngine.downloadPreset(preset)
+            dlResult.onSuccess { installed ->
+                loadInstalledOfflineModelInternal(installed, pending)
+            }.onFailure { err ->
+                _wizardState.update {
+                    it.copy(
+                        inlineStatus = err.localizedMessage ?: "Download interrupted. Check Wi-Fi or try a smaller model.",
+                        inlineStatusIsPositive = false
+                    )
+                }
+            }
+        }
+    }
+
+    fun cancelOfflineDownload() {
+        aiEngine.offlineEngine.cancelDownload()
+        _wizardState.update {
+            it.copy(inlineStatus = "Download cancelled.", inlineStatusIsPositive = false)
+        }
+    }
+
+    fun loadInstalledOfflineModelAndContinue(model: InstalledOfflineModel) {
+        val pending = _wizardState.value.pendingPrompt
+        viewModelScope.launch {
+            loadInstalledOfflineModelInternal(model, pending)
+        }
+    }
+
+    private suspend fun loadInstalledOfflineModelInternal(
+        model: InstalledOfflineModel,
+        pending: String?
+    ) {
+        val curSettings = settings.value
+        _wizardState.update {
+            it.copy(
+                isLoadingOfflineModelPath = model.absolutePath,
+                inlineStatus = "Loading ${model.name} into memory...",
+                inlineStatusIsPositive = true
+            )
+        }
+        val loadResult = aiEngine.offlineEngine.loadModel(
+            modelPath = model.absolutePath,
+            useGpu = curSettings.offlineUseGpu,
+            profile = curSettings.resourceProfile,
+            liteRtSettings = curSettings.liteRtSettings
+        )
+        loadResult.onSuccess {
+            settingsPrefs.setActiveOfflineModel(model.absolutePath)
+            settingsPrefs.setActiveProvider(AiProviderType.LITERT_OFFLINE, model.name)
+            _wizardState.update {
+                it.copy(
+                    isVisible = false,
+                    isLoadingOfflineModelPath = null,
+                    pendingPrompt = null,
+                    inlineStatus = null
+                )
+            }
+            _statusNotice.value = "Loaded ${model.name} offline — ready!"
+            if (!pending.isNullOrBlank()) {
+                sendMessage(overridePrompt = pending)
+            }
+        }.onFailure { err ->
+            _wizardState.update {
+                it.copy(
+                    isLoadingOfflineModelPath = null,
+                    inlineStatus = err.localizedMessage ?: "Could not load ${model.name}. Try a smaller model.",
+                    inlineStatusIsPositive = false
+                )
+            }
+        }
+    }
+
+    fun runLocalZeroTokenAndContinue(
+        appNameOverride: String? = null,
+        promptOverride: String? = null
+    ) {
+        val snap = _wizardState.value
+        val sdk = valdevra ?: run {
+            _wizardState.update {
+                it.copy(
+                    inlineStatus = "Local engine is unavailable in this session. Add an API key or offline model.",
+                    inlineStatusIsPositive = false
+                )
+            }
+            return
+        }
+        val convId = _uiState.value.conversationId
+        val targetProjectId = _uiState.value.contextProjectId ?: settings.value.activeProjectId
+        val activeProject = targetProjectId?.let { pid -> activeProjects.value.firstOrNull { it.id == pid } }
+        val prompt = (promptOverride ?: snap.pendingPrompt ?: _uiState.value.inputText)
+            .trim()
+            .ifBlank { "Build a clean native Android Kotlin and Jetpack Compose starter app" }
+        val appName = (appNameOverride ?: snap.planAnswers.appName)
+            .trim()
+            .ifBlank { ChatSetupWizardHelper.extractSuggestedAppName(prompt) }
+
+        _wizardState.update { it.copy(isVisible = false, pendingPrompt = null, apiKeyInput = "", inlineStatus = null) }
+        _uiState.update { it.copy(inputText = "", errorBanner = null, isStreaming = true) }
+
+        viewModelScope.launch {
+            try {
+                repository.saveMessage(
+                    projectId = activeProject?.id,
+                    conversationId = convId,
+                    role = "user",
+                    content = prompt
+                )
+                if (activeProject == null) {
+                    when (val res = sdk.zeroTokenGenerateFullApp(appName = appName, prompt = prompt)) {
+                        is ValdevraResult.Success -> {
+                            val (project, report) = res.value
+                            repository.assignConversationToProject(convId, project.id)
+                            convertedAutoConvIds.add(convId)
+                            activeConvByContext[project.id] = convId
+                            if (activeConvByContext[AUTO_BUILDER_CONTEXT_KEY] == convId) {
+                                activeConvByContext[AUTO_BUILDER_CONTEXT_KEY] =
+                                    "conv_auto_${UUID.randomUUID().toString().take(8)}"
+                            }
+                            if (_uiState.value.conversationId == convId) {
+                                pendingProjectSync = BoxedProjectSync(project.id)
+                                _uiState.update { it.copy(contextProjectId = project.id) }
+                                settingsPrefs.setActiveProjectId(project.id)
+                            }
+                            runCatching { repository.commitProject(project.id, "Initial local scaffold (0 tokens)") }
+                            val msg = buildString {
+                                append("Built **${project.name}** using the local deterministic Kotlin + Compose engine (0 AI tokens — not AI-generated).\n\n")
+                                append("- Generated **${report.addedPaths.size}** native Android files (${report.architectureTier})\n")
+                                append("- Quality Gate: **${report.qualityGateAfter.passedCount}/${report.qualityGateAfter.totalCount}** checks\n")
+                                append("- Security audit: **${if (report.securityPassed) "Passed" else "${report.securityFindingsCount} note(s)"}**\n\n")
+                                append("Tap **Preview** above to inspect your screens live, or add an API key / offline model anytime in the Setup Wizard for custom AI edits.")
+                            }
+                            repository.saveMessage(
+                                projectId = project.id,
+                                conversationId = convId,
+                                role = "assistant",
+                                content = msg,
+                                providerId = "valdevra_zero_token",
+                                modelName = "Local Deterministic Engine (0 Tokens)"
+                            )
+                            _statusNotice.value = "Created ${project.name} locally (${report.addedPaths.size} files, 0 tokens)"
+                        }
+                        is ValdevraResult.Failure -> {
+                            repository.saveMessage(
+                                projectId = null,
+                                conversationId = convId,
+                                role = "assistant",
+                                content = "Could not run local scaffold yet: ${res.message}. You can add an API key or offline model right inside the Setup Wizard."
+                            )
+                        }
+                    }
+                } else {
+                    runCatching {
+                        repository.commitProject(activeProject.id, "Before local improve: ${prompt.take(36)}")
+                    }
+                    val repairReport = when (val repairRes = sdk.zeroTokenRepairApp(activeProject.id)) {
+                        is ValdevraResult.Success -> repairRes.value
+                        is ValdevraResult.Failure -> null
+                    }
+                    when (val res = sdk.zeroTokenImproveApp(activeProject.id)) {
+                        is ValdevraResult.Success -> {
+                            val improveReport = res.value
+                            val combinedChanges = (repairReport?.totalChanges ?: 0) + improveReport.totalChanges
+                            if (combinedChanges > 0) {
+                                runCatching {
+                                    repository.commitProject(activeProject.id, "After local improve ($combinedChanges changes)")
+                                }
+                            }
+                            val msg = ImprovementSummaryBuilder.buildLocalZeroTokenImprovementReport(
+                                projectName = activeProject.name,
+                                userPrompt = prompt,
+                                repairReport = repairReport,
+                                improveReport = improveReport
+                            )
+                            repository.saveMessage(
+                                projectId = activeProject.id,
+                                conversationId = convId,
+                                role = "assistant",
+                                content = msg,
+                                providerId = "valdevra_zero_token",
+                                modelName = "Local Deterministic Engine (0 Tokens)"
+                            )
+                            _statusNotice.value = if (combinedChanges > 0) {
+                                "Improved ${activeProject.name} locally ($combinedChanges changes)"
+                            } else {
+                                "${activeProject.name} passed all local checks"
+                            }
+                        }
+                        is ValdevraResult.Failure -> {
+                            repository.saveMessage(
+                                projectId = activeProject.id,
+                                conversationId = convId,
+                                role = "assistant",
+                                content = "Local improvement note: ${res.message}"
+                            )
+                        }
+                    }
+                }
+            } finally {
+                _uiState.update { it.copy(isStreaming = false) }
+            }
+        }
+    }
+
+    fun submitProjectPlanWizard() {
+        val snap = _wizardState.value
+        val enriched = ChatSetupWizardHelper.buildEnrichedPlanPrompt(
+            originalPrompt = snap.pendingPrompt.orEmpty(),
+            plan = snap.planAnswers
+        )
+        val appName = snap.planAnswers.appName.trim()
+            .ifBlank { ChatSetupWizardHelper.extractSuggestedAppName(enriched) }
+        _wizardState.update { it.copy(isVisible = false, pendingPrompt = null, inlineStatus = null) }
+        sendMessage(overridePrompt = enriched, preferredAppNameHint = appName)
+    }
+
+    private suspend fun resolveUsableProviderOrShowWizard(
+        preferredProvider: AiProviderType,
+        preferredModelId: String,
+        currentSettings: StudioSettings,
+        promptForWizard: String,
+        appNameHint: String? = null
+    ): Pair<AiProviderType, String>? {
+        val online = hardwareMonitor.isOnline.value
+        val offlineLoaded = aiEngine.offlineEngine.state.value.isLoaded
+
+        if (preferredProvider == AiProviderType.LITERT_OFFLINE) {
+            if (offlineLoaded) return preferredProvider to preferredModelId
+            // Smart auto-load: if a compatible local model is already installed on device, load it seamlessly!
+            aiEngine.offlineEngine.refreshInstalledModels()
+            val candidate = aiEngine.offlineEngine.state.value.installedModels
+                .firstOrNull { it.compatibleWithDevice }
+            if (candidate != null) {
+                _statusNotice.value = "Auto-loading ${candidate.name}..."
+                val loaded = aiEngine.offlineEngine.loadModel(
+                    modelPath = candidate.absolutePath,
+                    useGpu = currentSettings.offlineUseGpu,
+                    profile = currentSettings.resourceProfile,
+                    liteRtSettings = currentSettings.liteRtSettings
+                )
+                if (loaded.isSuccess) {
+                    settingsPrefs.setActiveOfflineModel(candidate.absolutePath)
+                    settingsPrefs.setActiveProvider(AiProviderType.LITERT_OFFLINE, candidate.name)
+                    _statusNotice.value = "Loaded ${candidate.name} automatically"
+                    return AiProviderType.LITERT_OFFLINE to candidate.name
+                }
+            }
+            // If user enabled fallback and has a saved cloud key online, smartly route to it
+            if (online && currentSettings.autoFallbackEnabled) {
+                val fallbackCloud = findConfiguredCloudProvider(exclude = preferredProvider)
+                if (fallbackCloud != null) {
+                    _statusNotice.value = "Using saved ${fallbackCloud.displayName} (no offline model loaded)"
+                    return fallbackCloud to fallbackCloud.defaultModel
+                }
+            }
+            // Zero errors: launch interactive in-chat Setup Wizard!
+            openSetupWizard(
+                step = ChatWizardStep.OVERVIEW,
+                pendingPrompt = promptForWizard,
+                friendlyNote = "Let's connect an API key, download an offline model, or build right now with the local engine."
+            )
+            if (!appNameHint.isNullOrBlank()) {
+                _wizardState.update { it.copy(planAnswers = it.planAnswers.copy(appName = appNameHint)) }
+            }
+            return null
+        }
+
+        if (preferredProvider.requiresApiKey) {
+            val savedKey = vault?.getProviderKey(preferredProvider.id).orEmpty()
+            if (savedKey.isBlank()) {
+                // Check another configured cloud provider or loaded offline model first
+                if (currentSettings.autoFallbackEnabled) {
+                    if (online) {
+                        val altCloud = findConfiguredCloudProvider(exclude = preferredProvider)
+                        if (altCloud != null) {
+                            _statusNotice.value = "Switched to saved ${altCloud.displayName} (${preferredProvider.displayName} has no key yet)"
+                            return altCloud to altCloud.defaultModel
+                        }
+                    }
+                    if (offlineLoaded) {
+                        val loadedName = aiEngine.offlineEngine.state.value.loadedModelName ?: preferredModelId
+                        _statusNotice.value = "Using loaded offline model $loadedName"
+                        return AiProviderType.LITERT_OFFLINE to loadedName
+                    }
+                }
+                openSetupWizard(
+                    step = ChatWizardStep.CLOUD_API,
+                    pendingPrompt = promptForWizard,
+                    friendlyNote = "Add your ${preferredProvider.displayName} key right here (encrypted in Keystore) — or switch to Offline / Local 0-Token."
+                )
+                _wizardState.update { it.copy(selectedProvider = preferredProvider, selectedModelId = preferredProvider.defaultModel) }
+                return null
+            }
+        }
+
+        if (!online && !offlineLoaded) {
+            openSetupWizard(
+                step = ChatWizardStep.OFFLINE_MODEL,
+                pendingPrompt = promptForWizard,
+                friendlyNote = "You're offline right now. Load an offline model or build instantly with the local engine."
+            )
+            return null
+        }
+
+        return preferredProvider to preferredModelId
+    }
+
+    private suspend fun findConfiguredCloudProvider(exclude: AiProviderType): AiProviderType? {
+        val v = vault ?: return null
+        return AiProviderType.cloudProviders
+            .filter { it.requiresApiKey && it != exclude }
+            .firstOrNull { v.getProviderKey(it.id).isNotBlank() }
+    }
+
+    fun createRestorePoint(label: String? = null) {
+        val pid = _uiState.value.contextProjectId ?: settings.value.activeProjectId ?: return
+        viewModelScope.launch {
+            runCatching {
+                val safeLabel = label?.trim()?.takeIf { it.isNotBlank() }
+                    ?: "Manual restore point"
+                repository.commitProject(pid, safeLabel)
+            }.onSuccess { commit ->
+                _statusNotice.value = "Saved restore point #${commit.id.take(6)}: ${commit.message}"
+            }.onFailure { err ->
+                updateConvStream(_uiState.value.conversationId) {
+                    it.copy(errorBanner = "Could not save restore point: ${err.localizedMessage ?: "unknown error"}")
+                }
+            }
+        }
+    }
+
+    fun rollbackToRestorePoint(commit: GitCommitEntity) {
+        val pid = _uiState.value.contextProjectId ?: settings.value.activeProjectId ?: return
+        val convId = _uiState.value.conversationId
+        if (_streamStates.value[convId]?.isStreaming == true) {
+            _statusNotice.value = "Stop the active build before rolling back."
+            return
+        }
+        viewModelScope.launch {
+            runCatching {
+                // Save a safety snapshot of current state before rolling back
+                runCatching { repository.commitProject(pid, "Safety backup before rollback to #${commit.id.take(6)}") }
+                repository.restoreCommit(pid, commit)
+            }.onSuccess { restoredCount ->
+                if (restoredCount > 0) {
+                    repository.saveMessage(
+                        projectId = pid,
+                        conversationId = convId,
+                        role = "assistant",
+                        content = "Rolled back $restoredCount file(s) to restore point #${commit.id.take(6)} (\"${commit.message}\"). A safety backup of your previous state was saved first."
+                    )
+                    _statusNotice.value = "Rolled back $restoredCount files to #${commit.id.take(6)}"
+                } else {
+                    _statusNotice.value = "Restore point snapshot files were unavailable."
+                }
+            }.onFailure { err ->
+                updateConvStream(convId) {
+                    it.copy(errorBanner = "Rollback failed: ${err.localizedMessage ?: "unknown error"}")
+                }
+            }
+        }
+    }
 
     private val _continuousLiveDelta = MutableStateFlow<Map<String, String>>(emptyMap())
 
@@ -406,6 +962,7 @@ class ChatViewModel(
             contextProjectId = projectId,
             inputText = nextInput,
             attachments = nextAttachments,
+            interactionMode = current.interactionMode,
             forceNewBuild = false,
             preferredFramework = if (projectId == null && !clearDraft) current.preferredFramework else null,
             isStreaming = st.isStreaming,
@@ -479,6 +1036,31 @@ class ChatViewModel(
 
     fun toggleForceNewBuild() {
         _uiState.update { it.copy(forceNewBuild = !it.forceNewBuild) }
+    }
+
+    fun setInteractionMode(mode: ChatInteractionMode) {
+        _uiState.update {
+            it.copy(
+                interactionMode = mode,
+                forceNewBuild = if (mode == ChatInteractionMode.CHAT_ONLY) false else it.forceNewBuild,
+                continuousEngineMode = if (mode == ChatInteractionMode.CHAT_ONLY) false else it.continuousEngineMode
+            )
+        }
+    }
+
+    fun toggleInteractionMode() {
+        _uiState.update {
+            val next = if (it.interactionMode == ChatInteractionMode.PROJECT) {
+                ChatInteractionMode.CHAT_ONLY
+            } else {
+                ChatInteractionMode.PROJECT
+            }
+            it.copy(
+                interactionMode = next,
+                forceNewBuild = if (next == ChatInteractionMode.CHAT_ONLY) false else it.forceNewBuild,
+                continuousEngineMode = if (next == ChatInteractionMode.CHAT_ONLY) false else it.continuousEngineMode
+            )
+        }
     }
 
     fun toggleContinuousEngineMode() {
@@ -949,7 +1531,7 @@ class ChatViewModel(
         }
     }
 
-    fun sendMessage(overridePrompt: String? = null) {
+    fun sendMessage(overridePrompt: String? = null, preferredAppNameHint: String? = null) {
         val snapshotUi = _uiState.value
         val convId = snapshotUi.conversationId
         val rawPrompt = (overridePrompt ?: snapshotUi.inputText).trim()
@@ -965,32 +1547,16 @@ class ChatViewModel(
         if (activeProject != null &&
             _streamStates.value.values.any { it.isStreaming && it.activeBuildSessionKey == activeProject.id }
         ) {
-            updateConvStream(convId) {
-                it.copy(errorBanner = "'${activeProject.name}' already has an active build running. Switch projects or stop it first.")
-            }
+            _statusNotice.value = "'${activeProject.name}' already has a build running — switch projects or stop it first."
             return
         }
 
         val attachments = snapshotUi.attachments
-        val currentForceBuild = snapshotUi.forceNewBuild
+        val currentMode = snapshotUi.interactionMode
+        val currentForceBuild = snapshotUi.forceNewBuild && currentMode == ChatInteractionMode.PROJECT
         val selectedFramework = snapshotUi.preferredFramework
-        val currentContinuousMode = snapshotUi.continuousEngineMode
+        val currentContinuousMode = snapshotUi.continuousEngineMode && currentMode == ChatInteractionMode.PROJECT
         val sessionKey = activeProject?.id ?: convId
-
-        _uiState.update {
-            val updated = it.copy(
-                inputText = if (overridePrompt == null) "" else it.inputText,
-                attachments = emptyList(),
-                forceNewBuild = false,
-                preferredFramework = null,
-                isStreaming = true,
-                streamingReplyText = "",
-                errorBanner = null,
-                lastUserPrompt = rawPrompt
-            )
-            draftsByContext[contextKey(updated.contextProjectId)] = updated.inputText to updated.attachments
-            updated
-        }
 
         val attachmentSummary = if (attachments.isNotEmpty()) {
             attachments.joinToString(", ") { it.displayName }
@@ -1007,6 +1573,37 @@ class ChatViewModel(
                 val resolvedProject = activeProject ?: targetProjectId?.let { repository.getProject(it) }
                 val effectiveProjectId = resolvedProject?.id
 
+                val requestedProvider = resolvedProject?.providerOverrideId?.let { AiProviderType.fromId(it) }
+                    ?: AiProviderType.fromId(currentSettings.activeProviderId)
+                val requestedModelId = resolvedProject?.modelOverride ?: currentSettings.activeModelId
+
+                // Smart zero-error pre-flight check: auto-load/auto-switch or open interactive Setup Wizard in chat
+                val resolvedRoute = resolveUsableProviderOrShowWizard(
+                    preferredProvider = requestedProvider,
+                    preferredModelId = requestedModelId,
+                    currentSettings = currentSettings,
+                    promptForWizard = rawPrompt,
+                    appNameHint = preferredAppNameHint
+                ) ?: run {
+                    return@launch
+                }
+                val provider = resolvedRoute.first
+                val modelId = resolvedRoute.second
+
+                // Only clear composer and persist user bubble once we are actually running (no duplicate bubbles on wizard resume)
+                _uiState.update {
+                    val updated = it.copy(
+                        inputText = if (overridePrompt == null) "" else it.inputText,
+                        attachments = emptyList(),
+                        forceNewBuild = false,
+                        preferredFramework = null,
+                        errorBanner = null,
+                        lastUserPrompt = rawPrompt
+                    )
+                    draftsByContext[contextKey(updated.contextProjectId)] = updated.inputText to updated.attachments
+                    updated
+                }
+
                 repository.saveMessage(
                     projectId = effectiveProjectId,
                     conversationId = convId,
@@ -1015,15 +1612,12 @@ class ChatViewModel(
                     attachmentsSummary = attachmentSummary
                 )
 
-                val provider = resolvedProject?.providerOverrideId?.let { AiProviderType.fromId(it) }
-                    ?: AiProviderType.fromId(currentSettings.activeProviderId)
-                val modelId = resolvedProject?.modelOverride ?: currentSettings.activeModelId
-
-                val shouldCreateNewProject = resolvedProject == null &&
+                val isChatOnly = currentMode == ChatInteractionMode.CHAT_ONLY
+                val shouldCreateNewProject = !isChatOnly && resolvedProject == null &&
                     (currentForceBuild || currentContinuousMode || isBuildOrCreateIntent(rawPrompt))
-                val shouldRunContinuousExisting = resolvedProject != null && currentContinuousMode
+                val shouldRunContinuousExisting = !isChatOnly && resolvedProject != null && currentContinuousMode
 
-                if ((shouldCreateNewProject || shouldRunContinuousExisting) && currentContinuousMode && continuousCore != null) {
+                if (!isChatOnly && (shouldCreateNewProject || shouldRunContinuousExisting) && currentContinuousMode && continuousCore != null) {
                     continuousCore.configureProvider(
                         provider = provider,
                         modelId = modelId,
@@ -1086,9 +1680,22 @@ class ChatViewModel(
                             modelName = modelId,
                             tokenCount = finalSession.totalTokensUsed.toInt()
                         )
+                        runCatching {
+                            repository.commitProject(
+                                finalSession.projectId,
+                                if (resolvedProject == null) "Initial continuous build" else "After: ${rawPrompt.take(42)}"
+                            )
+                        }
                     } else if (finalSession != null && finalSession.state == ExecutionState.FAILED) {
-                        updateConvStream(convId) {
-                            it.copy(errorBanner = finalSession.stopReason ?: "Continuous execution failed")
+                        val reason = finalSession.stopReason ?: "Continuous execution failed"
+                        if (ChatSetupWizardHelper.isMissingAiSetupError(reason)) {
+                            openSetupWizard(
+                                step = ChatSetupWizardHelper.suggestedStepForError(reason, hardwareMonitor.isOnline.value),
+                                pendingPrompt = rawPrompt,
+                                friendlyNote = "Finish connecting an API key or offline model right here to continue."
+                            )
+                        } else {
+                            updateConvStream(convId) { it.copy(errorBanner = reason) }
                         }
                     }
                 } else if (shouldCreateNewProject) {
@@ -1138,21 +1745,32 @@ class ChatViewModel(
                             modelName = finalProgress.modelName.ifBlank { modelId },
                             tokenCount = finalProgress.tokensGenerated.toInt()
                         )
+                        runCatching {
+                            repository.commitProject(project.id, "Initial generated app")
+                        }
                     }.onFailure { err ->
                         val msg = err.localizedMessage ?: "Generation failed"
-                        val progressSnapshot = builderEngine.progressForKey(convId)
-                        updateConvStream(convId) { it.copy(errorBanner = msg) }
-                        repository.saveMessage(
-                            projectId = progressSnapshot.projectId.ifBlank { null },
-                            conversationId = convId,
-                            role = "assistant",
-                            content = "Generation encountered an error: $msg",
-                            progressState = progressSnapshot,
-                            providerId = provider.id,
-                            modelName = modelId
-                        )
+                        if (ChatSetupWizardHelper.isMissingAiSetupError(msg)) {
+                            openSetupWizard(
+                                step = ChatSetupWizardHelper.suggestedStepForError(msg, hardwareMonitor.isOnline.value),
+                                pendingPrompt = rawPrompt,
+                                friendlyNote = "Choose a cloud API key, download an offline model, or build now with the local 0-token engine."
+                            )
+                        } else {
+                            val progressSnapshot = builderEngine.progressForKey(convId)
+                            updateConvStream(convId) { it.copy(errorBanner = msg) }
+                            repository.saveMessage(
+                                projectId = progressSnapshot.projectId.ifBlank { null },
+                                conversationId = convId,
+                                role = "assistant",
+                                content = "Generation note: $msg",
+                                progressState = progressSnapshot,
+                                providerId = provider.id,
+                                modelName = modelId
+                            )
+                        }
                     }
-                } else if (resolvedProject != null && isContinueBuildIntent(rawPrompt)) {
+                } else if (!isChatOnly && resolvedProject != null && isContinueBuildIntent(rawPrompt)) {
                     val result = builderEngine.runContinueBuild(
                         project = resolvedProject,
                         provider = provider,
@@ -1181,19 +1799,27 @@ class ChatViewModel(
                         )
                     }.onFailure { err ->
                         val msg = err.localizedMessage ?: "Continue build failed"
-                        val snap = builderEngine.progressForKey(resolvedProject.id)
-                        updateConvStream(convId) { it.copy(errorBanner = msg) }
-                        repository.saveMessage(
-                            projectId = resolvedProject.id,
-                            conversationId = convId,
-                            role = "assistant",
-                            content = "Continue build encountered an error: $msg",
-                            progressState = snap,
-                            providerId = provider.id,
-                            modelName = modelId
-                        )
+                        if (ChatSetupWizardHelper.isMissingAiSetupError(msg)) {
+                            openSetupWizard(
+                                step = ChatSetupWizardHelper.suggestedStepForError(msg, hardwareMonitor.isOnline.value),
+                                pendingPrompt = rawPrompt,
+                                friendlyNote = "Finish connecting an API key or offline model right here to continue your build."
+                            )
+                        } else {
+                            val snap = builderEngine.progressForKey(resolvedProject.id)
+                            updateConvStream(convId) { it.copy(errorBanner = msg) }
+                            repository.saveMessage(
+                                projectId = resolvedProject.id,
+                                conversationId = convId,
+                                role = "assistant",
+                                content = "Continue build note: $msg",
+                                progressState = snap,
+                                providerId = provider.id,
+                                modelName = modelId
+                            )
+                        }
                     }
-                } else if (resolvedProject != null) {
+                } else if (!isChatOnly && resolvedProject != null) {
                     val history = repository.getConversationMessages(convId)
                         .takeLast(10)
                         .map { AiChatTurn(it.role, it.content) }
@@ -1201,6 +1827,10 @@ class ChatViewModel(
                     val fullPrompt = if (attachmentTextContext.isNotBlank()) {
                         "$rawPrompt\n\n$attachmentTextContext"
                     } else rawPrompt
+
+                    runCatching {
+                        repository.commitProject(resolvedProject.id, "Before: ${rawPrompt.take(48)}")
+                    }
 
                     val result = builderEngine.runProjectModification(
                         project = resolvedProject,
@@ -1221,6 +1851,11 @@ class ChatViewModel(
                     )
 
                     result.onSuccess { (reply, maybeProgress) ->
+                        if (maybeProgress != null) {
+                            runCatching {
+                                repository.commitProject(resolvedProject.id, "After: ${rawPrompt.take(42)}")
+                            }
+                        }
                         repository.saveMessage(
                             projectId = resolvedProject.id,
                             conversationId = convId,
@@ -1233,24 +1868,63 @@ class ChatViewModel(
                         )
                     }.onFailure { err ->
                         val msg = err.localizedMessage ?: "Request failed"
-                        updateConvStream(convId) { it.copy(errorBanner = msg) }
-                        repository.saveMessage(
-                            projectId = resolvedProject.id,
-                            conversationId = convId,
-                            role = "assistant",
-                            content = "Error: $msg",
-                            providerId = provider.id,
-                            modelName = modelId
-                        )
+                        if (ChatSetupWizardHelper.isMissingAiSetupError(msg)) {
+                            openSetupWizard(
+                                step = ChatSetupWizardHelper.suggestedStepForError(msg, hardwareMonitor.isOnline.value),
+                                pendingPrompt = rawPrompt,
+                                friendlyNote = "Let's finish connecting an AI provider or offline model right here to continue."
+                            )
+                        } else {
+                            updateConvStream(convId) { it.copy(errorBanner = msg) }
+                            repository.saveMessage(
+                                projectId = resolvedProject.id,
+                                conversationId = convId,
+                                role = "assistant",
+                                content = "Note: $msg",
+                                providerId = provider.id,
+                                modelName = modelId
+                            )
+                        }
                     }
                 } else {
                     val history = repository.getConversationMessages(convId)
-                        .takeLast(10)
+                        .takeLast(14)
                         .map { AiChatTurn(it.role, it.content) }
+
+                    val readOnlyProjectContext = if (resolvedProject != null) {
+                        builderEngine.buildReadOnlyChatContext(
+                            project = resolvedProject,
+                            userPrompt = rawPrompt,
+                            profile = currentSettings.resourceProfile
+                        )
+                    } else ""
 
                     val fullPrompt = if (attachmentTextContext.isNotBlank()) {
                         "$rawPrompt\n\n$attachmentTextContext"
                     } else rawPrompt
+
+                    val smartChatSystemPrompt = buildString {
+                        append(
+                            "You are AIBuilder Pro, a principal native Android architect and helpful engineering partner " +
+                                "(Kotlin, Jetpack Compose, Material 3, Coroutines/Flow, Room, DataStore, Navigation Compose, Retrofit, Testing, Play policy).\n"
+                        )
+                        append(
+                            "The user is currently in JUST CHAT mode: answer directly in chat and DO NOT modify files or emit " +
+                                "<file>, <patch>, or <delete> XML mutation blocks.\n"
+                        )
+                        append(
+                            "Give the user everything they need right here in chat: clear explanations, complete ready-to-use Kotlin/Compose " +
+                                "examples when helpful, architecture trade-offs, step-by-step plans, edge cases, security/accessibility advice, " +
+                                "and 2-3 specific prompts they can run when switching back to 'Work in Project'.\n"
+                        )
+                        append(
+                            "Stay honest about device capabilities (on-device Compose preview is blueprint-level; full APK build/emulator " +
+                                "needs Gradle/CI). Focus on native Android unless the user explicitly asks about another topic.\n"
+                        )
+                        if (readOnlyProjectContext.isNotBlank()) {
+                            append("\n").append(readOnlyProjectContext)
+                        }
+                    }
 
                     val replyBuffer = StringBuilder()
                     var usedModel = modelId
@@ -1261,12 +1935,12 @@ class ChatViewModel(
                         provider = provider,
                         request = AiRequest(
                             prompt = fullPrompt,
-                            systemInstruction = "You are AIBuilder Pro, a native Android-only AI software engineering studio. Help the user plan, design, or build native Android apps (Kotlin + Jetpack Compose + Material 3, or Java + Views if requested) concisely and accurately. Do not generate web, Flutter, React Native, Python, Node, or iOS projects.",
+                            systemInstruction = smartChatSystemPrompt,
                             history = history,
                             modelId = modelId,
                             images = attachedImages,
                             taskTag = "chat",
-                            projectId = _uiState.value.contextProjectId
+                            projectId = effectiveProjectId
                         ),
                         profile = currentSettings.resourceProfile,
                         autoFallback = currentSettings.autoFallbackEnabled
@@ -1312,7 +1986,7 @@ class ChatViewModel(
                     val finalReply = replyBuffer.toString()
                     if (finalReply.isNotBlank()) {
                         repository.saveMessage(
-                            projectId = null,
+                            projectId = effectiveProjectId,
                             conversationId = convId,
                             role = "assistant",
                             content = finalReply,
@@ -1326,7 +2000,15 @@ class ChatViewModel(
                 throw ce
             } catch (e: Exception) {
                 val msg = e.localizedMessage ?: "AI request failed"
-                updateConvStream(convId) { it.copy(errorBanner = msg) }
+                if (ChatSetupWizardHelper.isMissingAiSetupError(msg)) {
+                    openSetupWizard(
+                        step = ChatSetupWizardHelper.suggestedStepForError(msg, hardwareMonitor.isOnline.value),
+                        pendingPrompt = rawPrompt,
+                        friendlyNote = "Finish setup right inside chat — add a key, load an offline model, or build locally."
+                    )
+                } else {
+                    updateConvStream(convId) { it.copy(errorBanner = msg) }
+                }
             } finally {
                 updateConvStream(convId) {
                     it.copy(
@@ -1400,7 +2082,9 @@ class ChatViewModel(
         private val hardwareMonitor: HardwareMonitor,
         private val aiEngine: UnifiedAiEngine,
         private val builderEngine: AutonomousBuilderEngine,
-        private val continuousCore: ContinuousGenerationCore? = null
+        private val continuousCore: ContinuousGenerationCore? = null,
+        private val vault: KeystoreVault? = null,
+        private val valdevra: Valdevra? = null
     ) : ViewModelProvider.Factory {
         @Suppress("UNCHECKED_CAST")
         override fun <T : ViewModel> create(modelClass: Class<T>): T {
@@ -1411,7 +2095,9 @@ class ChatViewModel(
                 hardwareMonitor = hardwareMonitor,
                 aiEngine = aiEngine,
                 builderEngine = builderEngine,
-                continuousCore = continuousCore
+                continuousCore = continuousCore,
+                vault = vault,
+                valdevra = valdevra
             ) as T
         }
     }
